@@ -9,14 +9,24 @@
 | 文件 | 课程章节 | 这一版学到什么 |
 |---|---|---|
 | `main_3.3.shaders_class.cpp` | 1.getting_started/3.3 | 首次用手写流程换装 CRTP/RAII：`Program::fromFiles` + `Mesh` 属性表 + `setVec3`（自动 use + location 缓存），末尾 `glDeleteXXX` 全部消失 |
+| `main_4.2.textures_combined.cpp` | 1.getting_started/4.2 | `Texture2D` 首次登场：`fromFile` + 双纹理单元 + 索引 Mesh(EBO)，`program.setInt` 接 sampler |
+| `main_5.1.transformations.cpp` | 1.getting_started/5.1 | `glm` 变换矩阵首次登场：`translate`/`rotate` + `setMat4` + `glfwGetTime` 动画 |
+| `main_6.3.coordinate_systems_multiple.cpp` | 1.getting_started/6.3 | MVP 三矩阵分工 + 深度测试 + 环绕摄像机 + 10 个立方体 |
+| `main_7.3.camera_mouse_zoom.cpp` | 1.getting_started/7.3 | FPS 摄像机：WASD + 鼠标 yaw/pitch + 滚轮 fov + deltaTime |
+| `main_2.1.basic_lighting_diffuse.cpp` | 2.lighting/2.1 | 法线 + 环境光/漫反射 + 双着色器（物体/灯泡） |
 
 ## 版本链
 
 ```
 手写版(git 历史 40ba011:src/main.cpp)
   └─ place/main_3.3.shaders_class.cpp   ← 裸 GL → GLObject<CRTP> 封装
-      └─ src/main.cpp(当前)= 4.2.textures_combined
-            ← Texture2D 首次登场: fromFile + 双纹理单元 + 索引 Mesh(EBO)
+      └─ place/main_4.2.textures_combined.cpp  ← Texture2D 首次登场
+          └─ place/main_5.1.transformations.cpp  ← glm 变换矩阵首次登场
+              └─ place/main_6.3.coordinate_systems_multiple.cpp  ← MVP + 深度测试
+                  └─ place/main_7.3.camera_mouse_zoom.cpp  ← FPS 自由摄像机
+                      └─ place/main_2.1.basic_lighting_diffuse.cpp  ← 环境光/漫反射
+                          └─ src/main.cpp(当前)= 2.lighting/3.2.materials_exercise1
+                                ← Material/Light struct + 练习1(灯泡显示光源颜色)
 ```
 
 ## 约定
