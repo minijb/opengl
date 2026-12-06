@@ -16,6 +16,7 @@
 | `main_7.3.camera_mouse_zoom.cpp` | 1.getting_started/7.3 | FPS 摄像机：WASD + 鼠标 yaw/pitch + 滚轮 fov + deltaTime |
 | `main_2.1.basic_lighting_diffuse.cpp` | 2.lighting/2.1 | 法线 + 环境光/漫反射 + 双着色器（物体/灯泡） |
 | `main_4.2.lighting_maps_specular_map.cpp` | 2.lighting/4.2 | 光照贴图：漫反射 map(container2) + 镜面 map(container2_specular)，`TexturedMaterial` 存纹理单元号 + shininess，练习1 灯泡颜色跟随光源 |
+| `main_5.1.light_casters_directional.cpp` | 2.lighting/5.1 | 平行光 `DirectionalLight`：光源拆成三种形状、`setLight` 带 prefix，无位置/无衰减/无灯泡立方体 |
 
 ## 版本链
 
@@ -28,7 +29,8 @@ place/main_3.3.shaders_class_handwritten.cpp  ← 手写裸 GL 原始版(git 40b
                   └─ place/main_7.3.camera_mouse_zoom.cpp  ← FPS 自由摄像机
                       └─ place/main_2.1.basic_lighting_diffuse.cpp  ← 环境光/漫反射
                           └─ place/main_4.2.lighting_maps_specular_map.cpp  ← 光照贴图(漫反射+镜面)
-                              └─ src/main.cpp(当前)= 2.lighting/4.2.lighting_maps_specular_map (已存档)
+                              └─ place/main_5.1.light_casters_directional.cpp  ← 平行光 directional
+                                  └─ src/main.cpp(当前)= 2.lighting/5.2.light_casters_point (点光, 随机立方体)
 
 (3.x materials 系列未存档，直接从 2.1 跳到 4.2)
 ```
