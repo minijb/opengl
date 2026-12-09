@@ -19,6 +19,7 @@
 #include <glad/glad.h>       // 必须在 GLFW 之前
 #include <GLFW/glfw3.h>
 
+#include "gl_camera.hpp"     // Camera(FPS 相机类, RAII)
 #include "gl_lighting.hpp"   // PointLight / TexturedMaterial + setMaterial / setLight
 #include "gl_mesh.hpp"       // Mesh(VAO+VBO+EBO 组合所有权)
 #include "gl_program.hpp"    // Program / Shader(GLObject CRTP 派生)
@@ -83,6 +84,7 @@ std::vector<TexturedCube> texturedCubes = makeRandomCubes();
 // 光源: 点光(位置 + 衰减三系数 + 三色), 数字键 1-4 切换颜色
 // ============================================================================
 t::PointLight light;   // 默认位置 (1.2, 1.0, 2.0), 衰减 1.0 / 0.09 / 0.032
+t::SpotLight spotlight;
 
 const glm::vec3 kLightPresets[] = {
     glm::vec3(1.0f, 1.0f, 1.0f),   // 1: 白
@@ -92,17 +94,13 @@ const glm::vec3 kLightPresets[] = {
 };
 
 // ============================================================================
-// 摄像机状态(FPS 自由镜头, 承 7.3)
+// 摄像机:RAII 相机类(见 include/gl_camera.hpp), 承 7.4。
+// 原先散落的 cameraPos/Front/Up/yaw/pitch/fov 全部收进这个对象,
+// 构造即完整可用。起始位置沿用原 cameraPos = (0, 0, 3)。
 // ============================================================================
-glm::vec3 cameraPos   = glm::vec3(0.0f, 0.0f, 3.0f);
-glm::vec3 cameraFront = glm::vec3(0.0f, 0.0f, -1.0f);
-glm::vec3 cameraUp    = glm::vec3(0.0f, 1.0f, 0.0f);
+t::Camera camera{glm::vec3(0.0f, 0.0f, 3.0f)};
 
-float yaw   = -90.0f;
-float pitch = 0.0f;
-float fov   = 45.0f;
-
-bool  firstMouse = true;
+bool  firstMouse = true;                 // 鼠标回调跨帧记忆, 留在类外
 float lastX = 400.0f, lastY = 300.0f;
 
 float deltaTime = 0.0f;
@@ -118,15 +116,14 @@ void processInput(GLFWwindow* window)
     if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
         glfwSetWindowShouldClose(window, true);
 
-    const float cameraSpeed = 2.5f * deltaTime;
     if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
-        cameraPos += cameraSpeed * cameraFront;
+        camera.processKeyboard(t::CameraMovement::Forward, deltaTime);
     if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
-        cameraPos -= cameraSpeed * cameraFront;
+        camera.processKeyboard(t::CameraMovement::Backward, deltaTime);
     if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS)
-        cameraPos -= glm::normalize(glm::cross(cameraFront, cameraUp)) * cameraSpeed;
+        camera.processKeyboard(t::CameraMovement::Left, deltaTime);
     if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
-        cameraPos += glm::normalize(glm::cross(cameraFront, cameraUp)) * cameraSpeed;
+        camera.processKeyboard(t::CameraMovement::Right, deltaTime);
 
     // 数字键 1-4 切换灯光颜色(幂等, 无需去抖)
     if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS) light.setColor(kLightPresets[0]);
@@ -151,27 +148,13 @@ void mouseCallback(GLFWwindow* /*window*/, double xposIn, double yposIn)
     lastX = xpos;
     lastY = ypos;
 
-    const float sensitivity = 0.1f;
-    xoffset *= sensitivity;
-    yoffset *= sensitivity;
-
-    yaw   += xoffset;
-    pitch += yoffset;
-    if (pitch >  89.0f) pitch =  89.0f;
-    if (pitch < -89.0f) pitch = -89.0f;
-
-    glm::vec3 front;
-    front.x = std::cos(glm::radians(yaw)) * std::cos(glm::radians(pitch));
-    front.y = std::sin(glm::radians(pitch));
-    front.z = std::sin(glm::radians(yaw)) * std::cos(glm::radians(pitch));
-    cameraFront = glm::normalize(front);
+    // 灵敏度缩放 + pitch 钳制 + 基向量重算, 都交给相机类内部处理
+    camera.processMouseMovement(xoffset, yoffset);
 }
 
 void scrollCallback(GLFWwindow* /*window*/, double /*xoffset*/, double yoffset)
 {
-    fov -= static_cast<float>(yoffset);
-    if (fov <  1.0f) fov =  1.0f;
-    if (fov > 45.0f) fov = 45.0f;
+    camera.processMouseScroll(static_cast<float>(yoffset));
 }
 
 int main()
@@ -206,8 +189,8 @@ int main()
 
     // ---- 3+4. 两个着色器程序(物体光照 + 灯泡) ----
     const auto lightingProgram = t::Program::fromFiles(
-        SHADER("2.lighting/5.2.light_casters_point/5.2.light_casters.vs"),
-        SHADER("2.lighting/5.2.light_casters_point/5.2.light_casters.fs"));
+        SHADER("0.test_min/1.cast_spot_light.vs"),
+        SHADER("0.test_min/1.cast_spot_light.fs"));
     const auto lightCubeProgram = t::Program::fromFiles(
         SHADER("2.lighting/5.2.light_casters_point/5.2.light_cube.vs"),
         SHADER("2.lighting/5.2.light_casters_point/5.2.light_cube.fs"));
@@ -247,6 +230,12 @@ int main()
 
     // ---- 7. 光源: 文件作用域全局 PointLight(见"光源"区) ----
     // 数字键 1-4 在 processInput 里用 light.setColor() 切换颜色。
+    
+    // spot light 初始化
+    
+    spotlight.cutOff = glm::cos(glm::radians(12.5f));
+    spotlight.position = camera.position();
+    spotlight.direction = camera.front();
 
     // ---- 8. 渲染循环 ----
     while (!glfwWindowShouldClose(window)) {
@@ -262,10 +251,10 @@ int main()
         int fbWidth = 0, fbHeight = 0;
         glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
         glm::mat4 projection = glm::perspective(
-            glm::radians(fov),
+            glm::radians(camera.fov()),
             fbHeight ? (float)fbWidth / (float)fbHeight : 1.0f,
             0.1f, 100.0f);
-        glm::mat4 view = glm::lookAt(cameraPos, cameraPos + cameraFront, cameraUp);
+        glm::mat4 view = camera.viewMatrix();
 
         // ---- 8.0 点光位置绕圈运动: 观察"近亮远暗"的距离衰减 ----
         const float t = static_cast<float>(glfwGetTime());
@@ -273,10 +262,13 @@ int main()
             std::sin(glm::radians(t * 45.0f)) * 2.0f,
             1.0f + std::sin(glm::radians(t * 30.0f)) * 0.5f,
             std::cos(glm::radians(t * 45.0f)) * 2.0f);
+            
+        spotlight.position = camera.position();
+        spotlight.direction = camera.front();
 
         // ---- 8.1 画被照亮的立方体 ----
-        t::setLight(lightingProgram, "light", light);    // 带 prefix 的新版 setter
-        lightingProgram.setVec3("viewPos", cameraPos);   // 镜面高光用的视线起点
+        t::setLight(lightingProgram, "light", spotlight);    // 带 prefix 的新版 setter
+        lightingProgram.setVec3("viewPos", camera.position());   // 镜面高光用的视线起点
         lightingProgram.setMat4("projection", projection);
         lightingProgram.setMat4("view", view);
 
