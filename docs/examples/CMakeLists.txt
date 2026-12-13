@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.25)
+project(TriangleLesson LANGUAGES CXX)
+
+find_package(glfw3 CONFIG REQUIRED)
+find_package(glad CONFIG REQUIRED)
+find_package(glm CONFIG REQUIRED)
+find_package(OpenGL REQUIRED)
+
+add_executable(triangle triangle.cpp ../../src/window.cpp)
+target_include_directories(triangle PRIVATE ../../include)
+target_compile_features(triangle PRIVATE cxx_std_20)
+target_compile_definitions(triangle PRIVATE GLFW_INCLUDE_NONE)
+if(MSVC)
+    target_compile_options(triangle PRIVATE /utf-8)
+endif()
+target_link_libraries(triangle PRIVATE glfw glad::glad glm::glm OpenGL::GL)

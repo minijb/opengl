@@ -42,17 +42,17 @@ set(CG_LAB_ASSET_DIRS
     model
 )
 
-# 每次构建成功后,把各资源目录同步到 exe 所在目录。
-# 生成器表达式保证多配置生成器(VS)下自动落到 Debug/ 或 Release/ 子目录。
+# 独立目标在每次构建 CG_Lab 时运行, 仅改资源也能同步到当前配置。
 foreach(dir IN LISTS CG_LAB_ASSET_DIRS)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}")
-        add_custom_command(TARGET CG_Lab POST_BUILD
+        add_custom_target(sync_${dir}
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/${dir}"
                 "$<TARGET_FILE_DIR:CG_Lab>/${dir}"
             COMMENT "同步 ${dir}/ 到构建目录"
             VERBATIM
         )
+        add_dependencies(CG_Lab sync_${dir})
     endif()
 endforeach()
 

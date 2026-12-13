@@ -1,21 +1,4 @@
-// LearnOpenGL 2.lighting/5.2.light_casters_point: 点光(point light)
-//
-// 5.x 把"光源"抽象成三种形状, 5.2 是第二种: 点光。
-//   点光 = 有位置、向四面八方辐射的光源, 距离越远越暗(衰减 attenuation)。
-//   典型例子: 灯泡、蜡烛。衰减公式:
-//       attenuation = 1 / (constant + linear·d + quadratic·d²)
-//   constant/linear/quadratic 三系数来自 LearnOpenGL 的衰减速查表。
-//
-// 与 5.1(平行光)的区别:
-//   * Light 里 direction 换回 position;
-//   * lightDir = normalize(light.position - FragPos) —— 方向计算用回 FragPos;
-//   * 多了 constant/linear/quadratic 三个衰减系数;
-//   * 灯泡立方体回来了 —— 点光有位置可摆, 平行光没有。
-//
-// 关键点:
-//   * Material 仍是贴图版(container2 + container2_specular) → TexturedMaterial;
-//   * 光源用 include/gl_lighting.hpp 里的 PointLight struct;
-//   * setLight 用带 prefix 的版本: setLight(program, "light", light)。
+// 随摄像机移动的聚光灯。绕圈的白色立方体沿用点光源的位置。
 #include <glad/glad.h>       // 必须在 GLFW 之前
 #include <GLFW/glfw3.h>
 
@@ -24,6 +7,8 @@
 #include "gl_mesh.hpp"       // Mesh(VAO+VBO+EBO 组合所有权)
 #include "gl_program.hpp"    // Program / Shader(GLObject CRTP 派生)
 #include "gl_texture.hpp"
+#include "gl_transform.hpp"
+#include "window.hpp"
 
 #include <glm/glm.hpp>                      // 核心: vec/mat 类型
 #include <glm/gtc/matrix_transform.hpp>     // translate / scale / perspective / lookAt
@@ -40,25 +25,10 @@ namespace t = tutorial::gl;   // 命名空间别名(仅本文件作用域)
 #define SHADER(rel)   SHADER_DIR "/" rel
 #define TEXTURE(rel)  TEXTURE_DIR "/" rel
 
-// 立方体: 36 顶点, 每顶点 8 float(位置 vec3 + 法线 vec3 + UV vec2), 见 gl_cube.hpp。
-
-// ============================================================================
-// 场景: 贴图立方体(同一套贴图材质, 位置和朝向各不同)
-// ============================================================================
-struct TexturedCube {
-    t::TexturedMaterial material;
-    glm::vec3 position;
-    glm::vec3 rotation;   // 欧拉角(度), 绕 X/Y/Z 轴
-};
-
-// 随机生成一整片贴图立方体: 位置与旋转都随机。
-// 点光绕圈经过时, 每个立方体到光源的距离不同 → 衰减(近亮远暗)一目了然;
-// 旋转随机 → 各面法线指向随机方向, 受光面/背光面也随机。
-// 用 std::random_device 播种 → 每次运行布局都不同; 想要可复现就把
-// gen 的种子换成固定值(如 std::mt19937 gen(42);)。
-std::vector<TexturedCube> makeRandomCubes()
+// 同一套材质和几何, 每个立方体只保存自己的变换。
+std::vector<t::Transform> makeRandomCubes()
 {
-    std::vector<TexturedCube> cubes;
+    std::vector<t::Transform> cubes;
 
     std::random_device rd;                         // 真随机种子(每次运行不同)
     std::mt19937 gen(rd());
@@ -66,19 +36,16 @@ std::vector<TexturedCube> makeRandomCubes()
     std::uniform_real_distribution<float> rotDist( 0.0f, 360.0f);  // 每轴旋转 0..360°
 
     constexpr int kCubeCount = 40;
+    cubes.reserve(kCubeCount);
 
     for (int i = 0; i < kCubeCount; ++i) {
-        TexturedCube c;
-        c.material = {0, 1, 64.0f};                              // 同一套贴图材质
+        t::Transform c;
         c.position = glm::vec3(posDist(gen), 0.0f, posDist(gen));
-        c.rotation = glm::vec3(rotDist(gen), rotDist(gen), rotDist(gen));
+        c.rotationDegrees = glm::vec3(rotDist(gen), rotDist(gen), rotDist(gen));
         cubes.push_back(c);
     }
     return cubes;
 }
-
-std::vector<TexturedCube> texturedCubes = makeRandomCubes();
-
 
 // ============================================================================
 // 光源: 点光(位置 + 衰减三系数 + 三色), 数字键 1-4 切换颜色
@@ -106,11 +73,6 @@ float lastX = 400.0f, lastY = 300.0f;
 float deltaTime = 0.0f;
 float lastFrame = 0.0f;
 
-void framebufferSizeCallback(GLFWwindow* /*window*/, int width, int height)
-{
-    glViewport(0, 0, width, height);
-}
-
 void processInput(GLFWwindow* window)
 {
     if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
@@ -125,11 +87,11 @@ void processInput(GLFWwindow* window)
     if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
         camera.processKeyboard(t::CameraMovement::Right, deltaTime);
 
-    // 数字键 1-4 切换灯光颜色(幂等, 无需去抖)
-    if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS) light.setColor(kLightPresets[0]);
-    if (glfwGetKey(window, GLFW_KEY_2) == GLFW_PRESS) light.setColor(kLightPresets[1]);
-    if (glfwGetKey(window, GLFW_KEY_3) == GLFW_PRESS) light.setColor(kLightPresets[2]);
-    if (glfwGetKey(window, GLFW_KEY_4) == GLFW_PRESS) light.setColor(kLightPresets[3]);
+    // 数字键仅更新点光源数据, 当前绘制使用聚光灯。
+    if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS) light.color.setColor(kLightPresets[0]);
+    if (glfwGetKey(window, GLFW_KEY_2) == GLFW_PRESS) light.color.setColor(kLightPresets[1]);
+    if (glfwGetKey(window, GLFW_KEY_3) == GLFW_PRESS) light.color.setColor(kLightPresets[2]);
+    if (glfwGetKey(window, GLFW_KEY_4) == GLFW_PRESS) light.color.setColor(kLightPresets[3]);
 }
 
 void mouseCallback(GLFWwindow* /*window*/, double xposIn, double yposIn)
@@ -159,33 +121,16 @@ void scrollCallback(GLFWwindow* /*window*/, double /*xoffset*/, double yoffset)
 
 int main()
 {
-    // ---- 1. GLFW 初始化 + 创建窗口 ----
-    glfwInit();
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-
-    GLFWwindow* window = glfwCreateWindow(800, 600, "5.2.light_casters_point", nullptr, nullptr);
-    if (!window) {
-        std::fprintf(stderr, "Failed to create GLFW window\n");
-        glfwTerminate();
-        return -1;
-    }
-    glfwMakeContextCurrent(window);
-    glfwSetFramebufferSizeCallback(window, framebufferSizeCallback);
+    // 逆序析构保证 GL 资源先释放, 再销毁窗口和 GLFW。提前返回也遵守此顺序。
+    tutorial::GlfwContext context;
+    if (!context) return -1;
+    tutorial::Window window{"Spotlight", 800, 600};
+    if (!window) return -1;
 
     // ---- 1.5 鼠标输入接线 ----
-    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-    glfwSetCursorPosCallback(window, mouseCallback);
-    glfwSetScrollCallback(window, scrollCallback);
-
-    // ---- 2. glad ----
-    if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)) {
-        std::fprintf(stderr, "Failed to initialize GLAD\n");
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return -1;
-    }
+    glfwSetInputMode(window.get(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    glfwSetCursorPosCallback(window.get(), mouseCallback);
+    glfwSetScrollCallback(window.get(), scrollCallback);
 
     // ---- 3+4. 两个着色器程序(物体光照 + 灯泡) ----
     const auto lightingProgram = t::Program::fromFiles(
@@ -196,8 +141,6 @@ int main()
         SHADER("2.lighting/5.2.light_casters_point/5.2.light_cube.fs"));
     if (!lightingProgram || !lightCubeProgram) {
         std::fprintf(stderr, "Failed to create shader program\n");
-        glfwDestroyWindow(window);
-        glfwTerminate();
         return -1;
     }
 
@@ -217,87 +160,72 @@ int main()
     const auto container2spec = t::Texture2D::fromFile(TEXTURE("2.lighting/container2_specular.png"));
     if (!container2 || !container2spec) {
         std::fprintf(stderr, "Failed to load textures\n");
-        glfwDestroyWindow(window);
-        glfwTerminate();
         return -1;
     }
 
-    container2.bind(0);
-    container2spec.bind(1);
+    const auto cubes = makeRandomCubes();
+    const t::TexturedMaterial material{0, 1, 64.0f};
+    container2.bind(material.diffuseUnit);
+    container2spec.bind(material.specularUnit);
+    lightingProgram.use();
+    t::setMaterial(lightingProgram, material);  // uniform 保留在程序中, 只需设置一次
 
-    // ---- 6. 深度测试 ----
     glEnable(GL_DEPTH_TEST);
-
-    // ---- 7. 光源: 文件作用域全局 PointLight(见"光源"区) ----
-    // 数字键 1-4 在 processInput 里用 light.setColor() 切换颜色。
-    
-    // spot light 初始化
-    
-    spotlight.cutOff = glm::cos(glm::radians(12.5f));
-    spotlight.position = camera.position();
-    spotlight.direction = camera.front();
+    lastFrame = static_cast<float>(glfwGetTime());
 
     // ---- 8. 渲染循环 ----
-    while (!glfwWindowShouldClose(window)) {
+    while (!window.shouldClose()) {
         const float currentFrame = static_cast<float>(glfwGetTime());
         deltaTime = currentFrame - lastFrame;
         lastFrame = currentFrame;
 
-        processInput(window);
+        processInput(window.get());
 
         glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-        int fbWidth = 0, fbHeight = 0;
-        glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
+        const auto [fbWidth, fbHeight] = window.framebufferSize();
         glm::mat4 projection = glm::perspective(
             glm::radians(camera.fov()),
             fbHeight ? (float)fbWidth / (float)fbHeight : 1.0f,
             0.1f, 100.0f);
         glm::mat4 view = camera.viewMatrix();
 
-        // ---- 8.0 点光位置绕圈运动: 观察"近亮远暗"的距离衰减 ----
+        // ---- 8.0 灯泡标记绕圈运动 ----
         const float t = static_cast<float>(glfwGetTime());
         light.position = glm::vec3(
             std::sin(glm::radians(t * 45.0f)) * 2.0f,
             1.0f + std::sin(glm::radians(t * 30.0f)) * 0.5f,
             std::cos(glm::radians(t * 45.0f)) * 2.0f);
-            
+
         spotlight.position = camera.position();
         spotlight.direction = camera.front();
 
         // ---- 8.1 画被照亮的立方体 ----
+        lightingProgram.use();
         t::setLight(lightingProgram, "light", spotlight);    // 带 prefix 的新版 setter
         lightingProgram.setVec3("viewPos", camera.position());   // 镜面高光用的视线起点
         lightingProgram.setMat4("projection", projection);
         lightingProgram.setMat4("view", view);
 
-        for (const TexturedCube& c : texturedCubes) {
-            t::setMaterial(lightingProgram, c.material);
-            glm::mat4 model = glm::mat4(1.0f);
-            model = glm::translate(model, c.position);            // 摆到各自位置
-            model = glm::rotate(model, glm::radians(c.rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
-            model = glm::rotate(model, glm::radians(c.rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
-            model = glm::rotate(model, glm::radians(c.rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
-            lightingProgram.setMat4("model", model);
-            litCube.draw();                                       // 同一个 Mesh, 不同 model
+        for (const auto& cube : cubes) {
+            lightingProgram.setMat4("model", cube.modelMatrix());
+            litCube.draw();
         }
 
         // ---- 8.2 灯泡立方体: 摆到点光位置, 纯白色(5.2 light_cube.fs 固定输出白色) ----
+        lightCubeProgram.use();
         lightCubeProgram.setMat4("projection", projection);
         lightCubeProgram.setMat4("view", view);
-        glm::mat4 lightModel = glm::mat4(1.0f);
-        lightModel = glm::translate(lightModel, light.position);
-        lightModel = glm::scale(lightModel, glm::vec3(0.2f));
-        lightCubeProgram.setMat4("model", lightModel);
+        t::Transform lamp;
+        lamp.position = light.position;
+        lamp.scale = glm::vec3(0.2f);
+        lightCubeProgram.setMat4("model", lamp.modelMatrix());
         lightCube.draw();
 
-        glfwSwapBuffers(window);
-        glfwPollEvents();
+        window.swapBuffers();
+        window.pollEvents();
     }
 
-    // ---- 9. 清理: RAII 全自动 ----
-    glfwDestroyWindow(window);
-    glfwTerminate();
     return 0;
 }

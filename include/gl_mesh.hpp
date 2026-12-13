@@ -3,10 +3,7 @@
 // ============================================================================
 // Mesh —— "可绘制物":VAO + VBO + (可选)EBO 的组合所有权
 //
-// 本文件解决调研报告里指出的生命周期第一大坑:
-//   glDeleteBuffers 不会解除 VAO 对 buffer 的引用。只删 VBO、留着 VAO,
-//   下次 draw 就 use-after-delete 崩溃。
-// 解法:三者被同一个 Mesh 拥有,同生共死,谁也别想单独先走。
+// Mesh 统一拥有顶点数组和关联的缓冲区, 避免手动管理它们的生命周期。
 //
 // 关键机制:C++ 成员析构顺序 = 声明顺序的【逆序】。
 //   声明顺序: vbo_ → ebo_ → vao_
@@ -25,7 +22,8 @@
 
 #include <glad/glad.h>
 
-#include <cassert>
+#include <stdexcept>
+#include <limits>
 #include <initializer_list>
 
 namespace tutorial::gl {
@@ -53,18 +51,32 @@ public:
          const void* indices, GLsizeiptr indexBytes, GLenum indexType,
          std::initializer_list<Attribute> attributes)
         : vbo_{}
-        , ebo_{}
+        , ebo_{NoCreate}
         , vao_{} {
-        assert(attributes.size() > 0 && "Mesh 至少需要一条属性");
-        assert((indices != nullptr || indexBytes == 0) && "给了 indexBytes 就必须给 indices");
+        if (!vertices || vertexBytes <= 0 || attributes.size() == 0)
+            throw std::invalid_argument("Mesh requires vertices and attributes");
+
         const GLsizei stride = attributes.begin()->stride;
-        assert(stride > 0 && "stride 必须为正");
+        if (stride <= 0 || vertexBytes % stride != 0)
+            throw std::invalid_argument("Invalid vertex stride or byte count");
+        for (const auto& a : attributes) {
+            if (a.stride != stride || a.size < 1 || a.size > 4 || a.offset < 0 ||
+                a.offset > stride - a.size * static_cast<GLsizei>(sizeof(float)))
+                throw std::invalid_argument("Invalid interleaved float attribute");
+        }
+        vertexCount_ = checkedCount(vertexBytes / stride);
+        if (indexBytes < 0 || (indexBytes > 0 && !indices))
+            throw std::invalid_argument("Invalid index data");
+        if (indexBytes > 0) {
+            const auto size = indexSize(indexType);
+            if (indexBytes % size != 0)
+                throw std::invalid_argument("Incomplete index");
+            indexType_ = indexType;
+            indexCount_ = checkedCount(indexBytes / size);
+            ebo_ = Buffer{};
+        }
 
-        vertexCount_ = static_cast<GLsizei>(vertexBytes / stride);
-
-        // ---- 经典 GL 3.3 构造序列(顺序就是知识点)----
         vao_.bind();                                  // ① VAO 上台
-        vbo_.bind(GL_ARRAY_BUFFER);                   // ② 数据源绑定(将被记入 VAO 的表)
         vbo_.upload(GL_ARRAY_BUFFER, vertices, vertexBytes, GL_STATIC_DRAW);
         for (const Attribute& a : attributes) {       // ③ 逐条写属性表(内部会再 bind,无害)
             vao_.attribute(a.index, a.size, a.stride, a.offset);
@@ -72,10 +84,7 @@ public:
         if (indexBytes > 0) {
             // ④ EBO 的绑定属于 VAO 状态 —— 必须在 VAO 绑定期间做!
             //    (教程里 Hazel 特意注释过:没有绑定 VAO 时绑 ELEMENT 是无效操作)
-            ebo_.bind(GL_ELEMENT_ARRAY_BUFFER);
             ebo_.upload(GL_ELEMENT_ARRAY_BUFFER, indices, indexBytes, GL_STATIC_DRAW);
-            indexType_ = indexType;
-            indexCount_ = static_cast<GLsizei>(indexBytes / indexSize(indexType));
         }
         VertexArray::unbind();                        // ⑤ 收工:状态全部封存进 VAO
 
@@ -108,12 +117,18 @@ private:
     GLsizei indexCount_ = 0;   // >0 表示索引网格
     GLenum indexType_ = GL_UNSIGNED_INT;
 
+    static GLsizei checkedCount(GLsizeiptr count) {
+        if (count > (std::numeric_limits<GLsizei>::max)())
+            throw std::overflow_error("Mesh exceeds GLsizei range");
+        return static_cast<GLsizei>(count);
+    }
+
     static GLsizeiptr indexSize(GLenum indexType) {
         switch (indexType) {
         case GL_UNSIGNED_BYTE:  return 1;
         case GL_UNSIGNED_SHORT: return 2;
         case GL_UNSIGNED_INT:   return 4;
-        default:                return 0;  // assert 会兜底
+        default:                throw std::invalid_argument("Unsupported index type");
         }
     }
 };

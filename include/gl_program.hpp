@@ -14,11 +14,7 @@
 //   (另一种流派是抛异常携带 info log;届时局部 Shader 的 RAII 析构
 //    会自动清理,这正是 RAII 的卖点。本项目选了更朴素的返回码风格。)
 //
-// 本文件消灭的两个每帧性能浪费(调研报告 §3):
-//   ① glGetUniformLocation 的字符串哈希查找 —— 用 unordered_map 缓存;
-//   ② 经典坑:setter 忘了先 use() 会把 uniform 写进别的 program ——
-//      setter 开头自动 use(),顺序坑结构性消失(GL 3.3 没有 GL 4.1 的
-//      glProgramUniform*,只能在经典路径上防御)。
+// 缓存 uniform 位置。每批绘制先 use() 一次, 之后的 setter 只更新 uniform。
 // ============================================================================
 
 #include "gl_object.hpp"
@@ -27,6 +23,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
+#include <cassert>
 #include <cstdio>
 #include <fstream>
 #include <optional>
@@ -116,38 +113,43 @@ public:
     }
 
     // ---- 类型化 setter(名字对应现有 gl_common.hpp 的自由函数)------------
-    // 全部 const + 开头自动 use():
-    //   const  = 逻辑上不改 program 本身,但缓存要写 → uniformCache_ 是
-    //            mutable(缓存是 std::mutable 的教科书用例);
-    //   自动 use() = 消灭"忘了先 use() 写错对象"的经典顺序坑。
+    // GL 3.3 的 glUniform 写入当前程序。切换绘制批次时由调用方先 use()。
+    // Debug 下检查绑定, 避免误写其他程序。
+    void assertCurrent() const {
+#ifndef NDEBUG
+        GLint current = 0;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &current);
+        assert(valid() && static_cast<GLuint>(current) == id_);
+#endif
+    }
 
     void setMat4(const std::string& name, const glm::mat4& value) const {
-        use();
+        assertCurrent();
         glUniformMatrix4fv(uniform(name), 1, GL_FALSE, glm::value_ptr(value));
     }
 
     void setMat3(const std::string& name, const glm::mat3& value) const {
-        use();
+        assertCurrent();
         glUniformMatrix3fv(uniform(name), 1, GL_FALSE, glm::value_ptr(value));
     }
 
     void setVec3(const std::string& name, const glm::vec3& value) const {
-        use();
+        assertCurrent();
         glUniform3fv(uniform(name), 1, glm::value_ptr(value));
     }
 
     void setVec2(const std::string& name, const glm::vec2& value) const {
-        use();
+        assertCurrent();
         glUniform2fv(uniform(name), 1, glm::value_ptr(value));
     }
 
     void setInt(const std::string& name, int value) const {
-        use();
+        assertCurrent();
         glUniform1i(uniform(name), value);
     }
 
     void setFloat(const std::string& name, float value) const {
-        use();
+        assertCurrent();
         glUniform1f(uniform(name), value);
     }
 

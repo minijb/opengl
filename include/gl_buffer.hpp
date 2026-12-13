@@ -40,11 +40,13 @@ public:
     // 整块分配 + 上传。data = nullptr 表示只分配不填(之后 uploadSub 填)。
     // usage: GL_STATIC_DRAW(一次上传多次读)/ GL_DYNAMIC_DRAW(每帧改)。
     void upload(GLenum target, const void* data, GLsizeiptr size, GLenum usage) const {
+        bind(target);
         glBufferData(target, size, data, usage);
     }
 
     // 局部更新(必须先 upload 分配过;适合每帧只改一小块)。
     void uploadSub(GLenum target, GLintptr offset, const void* data, GLsizeiptr size) const {
+        bind(target);
         glBufferSubData(target, offset, size, data);
     }
 };

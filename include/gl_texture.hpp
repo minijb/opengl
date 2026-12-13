@@ -31,7 +31,7 @@
 //                                          glGetIntegerv(GL_MAX_COMBINED_...) 可查)
 //   glBindTexture(GL_TEXTURE_2D, id)     ② 把纹理挂到该单元
 //   shader 里 sampler uniform 的值 = 【单元编号】,不是纹理 id!
-//   → 标准三行: tex.bind(0); program.setInt("ourTexture", 0);
+//   → 标准三行: program.use(); tex.bind(0); program.setInt("ourTexture", 0);
 // ============================================================================
 
 #include "gl_object.hpp"
@@ -74,7 +74,7 @@ public:
         assert(width > 0 && height > 0);
 
         glGenTextures(1, &id_);  // 领名字(需要当前线程已有 GL 上下文)
-        bind(0);                 // 经典路径:先挂上再配置(见 bind 的注释)
+        const ScopedBinding binding{id_};
 
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, options.wrapS);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, options.wrapT);
@@ -89,7 +89,6 @@ public:
         if (usesMipmap(options.minFilter)) {
             glGenerateMipmap(GL_TEXTURE_2D);  // 见下方"纹理完整性"注释
         }
-        unbind(0);  // 状态卫生(与 Mesh 构造收工 unbind VAO 同一习惯)
     }
 
     // ---- 三件套之二:删除(基类 reset()/析构会调用)-----------------------
@@ -125,18 +124,18 @@ public:
     //   (原因见下方"纹理完整性")。setter 无法可靠代劳 —— 它不知道
     //   base level 是否已有数据,这是"防御到哪一层"的真实取舍案例。
     Texture2D& setWrapping(GLenum s, GLenum t) {
-        bind(0);
+        const ScopedBinding binding{id_};
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, s);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, t);
         return *this;
     }
     Texture2D& setMinFilter(GLenum filter) {
-        bind(0);
+        const ScopedBinding binding{id_};
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
         return *this;
     }
     Texture2D& setMagFilter(GLenum filter) {
-        bind(0);
+        const ScopedBinding binding{id_};
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
         return *this;
     }
@@ -144,7 +143,7 @@ public:
     // 生成 mip 链:必须在 base level 数据上传【之后】调用
     // (GL 逐级 box-filter 下采样,没有基础数据就是空转)。
     void generateMipmap() {
-        bind(0);
+        const ScopedBinding binding{id_};
         glGenerateMipmap(GL_TEXTURE_2D);
     }
 
@@ -184,6 +183,19 @@ public:
 // 本类的结构性防御:构造函数里"minFilter 用了 mipmap → 自动生成"。
 
 private:
+    // 在当前纹理单元临时绑定, 不切换单元, 离开作用域时恢复原纹理。
+    struct ScopedBinding {
+        GLint previous = 0;
+
+        explicit ScopedBinding(GLuint id) {
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+            glBindTexture(GL_TEXTURE_2D, id);
+        }
+        ~ScopedBinding() { glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previous)); }
+        ScopedBinding(const ScopedBinding&) = delete;
+        ScopedBinding& operator=(const ScopedBinding&) = delete;
+    };
+
     int width_  = 0;
     int height_ = 0;
 
@@ -215,6 +227,7 @@ private:
 // if (!face || !face2) { /* 日志已打,提前退出 */ }
 //
 // 渲染循环里:
+// program.use();
 // face.bind(0);   face2.bind(1);      // 挂到 0/1 号纹理单元
 // program.setInt("texture1", 0);      // 告诉 sampler 去哪个单元取(数字=单元号)
 // program.setInt("texture2", 1);
