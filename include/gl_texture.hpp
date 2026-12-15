@@ -57,6 +57,7 @@ public:
         GLenum wrapT = GL_REPEAT;      // V 同
         GLenum minFilter = GL_LINEAR_MIPMAP_LINEAR;  // 缩小:三线性(消耗 mip 链)
         GLenum magFilter = GL_LINEAR;  // 放大:mipmap 对放大无意义,只能 NEAREST/LINEAR
+        bool forceRGBA = false; // 灰度复制到 RGB，行宽始终是 4 的倍数
     };
 
     // 继承基类构造:Texture2D t;(无效占位)、Texture2D t{NoCreate}
@@ -158,14 +159,15 @@ public:
         stbi_set_flip_vertically_on_load(options.flipVertically ? 1 : 0);
 
         int width = 0, height = 0, channels = 0;
-        unsigned char* pixels = stbi_load(path.c_str(), &width, &height, &channels, 0);
+        unsigned char* pixels = stbi_load(path.c_str(), &width, &height, &channels,
+                                          options.forceRGBA ? STBI_rgb_alpha : STBI_default);
         if (!pixels) {
             std::fprintf(stderr, "Texture load failed: %s\n  stbi: %s\n",
                          path.c_str(), stbi_failure_reason());
             return Texture2D{NoCreate};
         }
 
-        Texture2D tex{pixels, width, height, channelsToFormat(channels), options};
+        Texture2D tex{pixels, width, height, options.forceRGBA ? GL_RGBA : channelsToFormat(channels), options};
         stbi_image_free(pixels);  // 数据已上传显存,CPU 侧立刻释放
         return tex;
     }

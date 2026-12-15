@@ -3,6 +3,7 @@
     "name": "cg-lab",
     "version-string": "0.1.0",
     "dependencies": [
+        "assimp",
         "glfw3",
         "glm",
         {

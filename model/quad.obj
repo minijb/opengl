@@ -1,0 +1,13 @@
+# Four positions, four UVs, one face. Assimp generates the normals.
+mtllib quad.mtl
+o Card
+v -1 -1 0
+v  1 -1 0
+v  1  1 0
+v -1  1 0
+vt 0 0
+vt 1 0
+vt 1 1
+vt 0 1
+usemtl Gradient
+f 1/1 2/2 3/3 4/4

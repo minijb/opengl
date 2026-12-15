@@ -10,23 +10,30 @@ if(MSVC)
 endif()
 
 find_package(OpenGL REQUIRED)
+find_package(assimp CONFIG REQUIRED)
 find_package(glfw3 CONFIG REQUIRED)
 find_package(glm CONFIG REQUIRED)
 find_package(glad CONFIG REQUIRED)
 
-add_executable(CG_Lab
-    src/main.cpp
-    src/tools.cpp
+add_library(cg_support STATIC
+    src/gl_model_loader.cpp
     src/window.cpp
     src/stb_impl.cpp
 )
 
-target_include_directories(CG_Lab PUBLIC
-    include
-)
+target_include_directories(cg_support PUBLIC include)
+target_compile_definitions(cg_support PUBLIC GLFW_INCLUDE_NONE)
+target_link_libraries(cg_support PUBLIC assimp::assimp glfw glm::glm glad::glad OpenGL::GL)
 
-target_compile_definitions(CG_Lab PRIVATE
-    GLFW_INCLUDE_NONE
+add_executable(CG_Lab src/main.cpp src/tools.cpp)
+add_executable(ModelDemo src/model_demo.cpp)
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(ModelTests tests/model_tests.cpp)
+    add_test(NAME model_import_and_draw COMMAND ModelTests)
+endif()
+
+target_compile_definitions(cg_support INTERFACE
     # 指向构建目录中被复制后的资源(与 exe 同级)
     # $<TARGET_FILE_DIR:...> 会展开为 out/build/<preset>/Debug 或 /Release
     SHADER_DIR="$<TARGET_FILE_DIR:CG_Lab>/shader"
@@ -42,7 +49,7 @@ set(CG_LAB_ASSET_DIRS
     model
 )
 
-# 独立目标在每次构建 CG_Lab 时运行, 仅改资源也能同步到当前配置。
+# 三个可执行文件共享同一个输出目录，每次构建都同步资源。
 foreach(dir IN LISTS CG_LAB_ASSET_DIRS)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}")
         add_custom_target(sync_${dir}
@@ -52,13 +59,12 @@ foreach(dir IN LISTS CG_LAB_ASSET_DIRS)
             COMMENT "同步 ${dir}/ 到构建目录"
             VERBATIM
         )
-        add_dependencies(CG_Lab sync_${dir})
+        add_dependencies(cg_support sync_${dir})
     endif()
 endforeach()
 
-target_link_libraries(CG_Lab PRIVATE
-    glfw
-    glm::glm
-    glad::glad
-    OpenGL::GL
-)
+target_link_libraries(CG_Lab PRIVATE cg_support)
+target_link_libraries(ModelDemo PRIVATE cg_support)
+if(BUILD_TESTING)
+    target_link_libraries(ModelTests PRIVATE cg_support)
+endif()

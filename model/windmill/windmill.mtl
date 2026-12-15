@@ -1,0 +1,76 @@
+newmtl Slate
+Kd 0.255 0.329 0.424
+Ks 0.04 0.04 0.04
+Ns 12
+
+newmtl Grass
+Kd 0.38 0.557 0.341
+Ks 0.04 0.04 0.04
+Ns 12
+
+newmtl Mint
+Kd 0.643 0.773 0.412
+Ks 0.04 0.04 0.04
+Ns 12
+
+newmtl Cream
+Kd 0.984 0.914 0.78
+Ks 0.04 0.04 0.04
+Ns 12
+
+newmtl Wood
+Kd 0.318 0.18 0.137
+Ks 0.04 0.04 0.04
+Ns 12
+
+newmtl Red
+Kd 0.957 0.353 0.188
+Ks 0.04 0.04 0.04
+Ns 12
+
+newmtl Tile
+Kd 0.773 0.224 0.137
+Ks 0.04 0.04 0.04
+Ns 12
+
+newmtl Gold
+Kd 1.0 0.714 0.204
+Ks 0.6 0.6 0.6
+Ns 64
+
+newmtl Awning
+Kd 1.0 1.0 1.0
+Ks 0.04 0.04 0.04
+Ns 12
+map_Kd ../../texture/checker.ppm
+
+newmtl Glass
+Kd 0.149 0.514 0.576
+Ks 0.6 0.6 0.6
+Ns 64
+
+newmtl Linen
+Kd 1.0 0.973 0.871
+Ks 0.04 0.04 0.04
+Ns 12
+
+newmtl Pine
+Kd 0.086 0.325 0.282
+Ks 0.04 0.04 0.04
+Ns 12
+
+newmtl Leaf
+Kd 0.125 0.514 0.404
+Ks 0.04 0.04 0.04
+Ns 12
+
+newmtl Green
+Kd 0.325 0.639 0.353
+Ks 0.04 0.04 0.04
+Ns 12
+
+newmtl Banner
+Kd 1.0 1.0 1.0
+Ks 0.04 0.04 0.04
+Ns 64
+map_Kd ../../texture/checker.ppm
