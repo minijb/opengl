@@ -10,6 +10,8 @@
 
 **阅读建议**　第一次学习请按第 1–7 节走完三个模型。已有基础可以直接看[与 LearnOpenGL 的源码对照](#comparison)、[贴图调色实验](#tint)和[加载方案选型](#choices)。现阶段建议保留 Assimp，先用一组可复现的实验补齐材质处理。
 
+想读懂 `Model::draw()`，可以从[第 2.1 节的子网格与材质](#submesh)开始。想知道 `model.min_` 和 `model.max_` 有什么用，可以跟着[第 4.1 节的包围盒实验](#aabb)算出模型的中心和缩放比例。
+
 ## 1　先动手，用三个模型回答三个问题
 
 在仓库根目录打开 PowerShell。已有构建缓存时可以直接从第二行开始。
@@ -47,7 +49,42 @@ $demo = ".\out\build\windows-msvc\Debug\ModelDemo.exe"
 | 读取贴图、避免重复上传 | TextureCache 查找纹理表下标 | Model 的纹理表 |
 | `Draw(shader)` | [Model::draw](../include/gl_model.hpp#L37) 设置矩阵和材质，再调用 `Mesh::draw()` | 调用方持有 Program |
 
-下图按实际访问方向画出了四张表。沿箭头走一次，就能读懂绘制循环。
+<a id="submesh"></a>
+
+### 2.1　SubMesh 和 ModelMaterial 各管什么
+
+看图 1 的风车。门廊和旗帜形状不同，用的却是同一张棋盘图。假如我们希望旗帜上的高光更集中，应该改顶点、改图片，还是改材质？先看 [gl_model.hpp 中的定义](../include/gl_model.hpp#L12)。
+
+```cpp
+struct ModelMaterial {
+    std::size_t diffuseIndex;
+    std::size_t specularIndex;
+    TexturedMaterial settings;
+};
+
+struct SubMesh {
+    Mesh geometry;
+    std::size_t materialIndex;
+};
+
+struct MeshInstance {
+    std::size_t meshIndex;
+    glm::mat4 nodeToModel;
+};
+```
+
+| 要回答的问题 | 对应类型 | 在代码里看什么 |
+|---|---|---|
+| 画什么形状？ | [Mesh](../include/gl_mesh.hpp#L31) | 持有 VAO、VBO 和可选的 EBO，记录顶点数或索引数 |
+| 这份几何用哪种材质？ | `SubMesh` | `geometry` 按值持有一个 Mesh，`materialIndex` 指向材质表中的一项 |
+| 表面用什么贴图，高光有多集中？ | `ModelMaterial` | 两个纹理下标选择图片，`settings` 保存采样器使用的单元号与高光指数 |
+| 这份几何在模型里摆在哪里？ | `MeshInstance` | `meshIndex` 选择子网格，`nodeToModel` 把它从节点局部空间变换到模型空间 |
+
+开头问题的答案是修改旗帜材质的 `settings.shininess`。在当前光照公式下，高光指数越大，高光越集中。打开 [windmill.mtl](../model/windmill/windmill.mtl)，可以看到门廊 `Awning` 的 `Ns` 是 12，旗帜 `Banner` 的 `Ns` 是 64。两者的 `map_Kd` 指向同一张图，仍然可以有不同的高光表现。
+
+### 2.2　沿着四张表追踪一次绘制
+
+[Model 的四个 vector](../include/gl_model.hpp#L60) 分别保存实例、子网格、材质和纹理。下面按绘制时的访问顺序排列。箭头表示用上一级记录的下标查找下一级对象。
 
 ```text
 instances_[i]   { meshIndex, nodeToModel }
@@ -63,6 +100,81 @@ textures_[]       Texture2D       Texture2D
 ```
 
 **为什么用下标？** `std::vector` 扩容时可能搬移元素。加载过程中一直在追加纹理，指向旧元素的指针可能失效。只要不删除和重排元素，原来的下标仍指向同一项。加载完成后，Model 只提供只读访问器。
+
+现在对照 [Model::draw()](../include/gl_model.hpp#L37)。调用方已经用 `program.use()` 选好着色器，并设置了相机和光源。下面是一次循环内执行的操作。
+
+```cpp
+// ① 从当前实例找到子网格，再从子网格找到材质
+const auto& part = meshes_[instance.meshIndex];
+const auto& material = materials_[part.materialIndex];
+
+// ② 设置这一次绘制的位置、纹理单元和高光指数
+program.setMat4("model", world * instance.nodeToModel);
+setMaterial(program, material.settings);
+
+// ③ 从纹理表取出两个对象，分别绑定到约定的纹理单元
+textures_[material.diffuseIndex].bind(material.settings.diffuseUnit);
+textures_[material.specularIndex].bind(material.settings.specularUnit);
+
+// ④ 使用刚才设置好的矩阵、材质和纹理绘制几何
+part.geometry.draw();
+```
+
+下面是本机用 Assimp 6.0.6 加载风车后读到的值。下标从 0 开始，具体编号取决于导入和遍历顺序。程序通过字段查表，无需写死编号。
+
+| 绘制对象 | 实例下标 | `meshIndex` | `materialIndex` | `diffuseIndex` | `specularIndex` | `shininess` |
+|---|---:|---:|---:|---:|---:|---:|
+| 门廊 | 8 | 8 | 8 | 10 | 1 | 12 |
+| 旗帜 | 14 | 14 | 14 | 10 | 1 | 64 |
+
+以旗帜为例，`materials_[14]` 中存的是 `diffuseIndex = 10`，而 [TexturedMaterial](../include/gl_lighting.hpp#L31) 中存的是 `diffuseUnit = 0`。把实际数值代入后，漫反射贴图的设置可以展开成两条语句。
+
+```cpp
+program.setInt("material.diffuse", 0);  // 着色器从纹理单元 0 取样
+textures_[10].bind(0);                  // 把纹理表中下标为 10 的棋盘图挂到单元 0
+```
+
+**下标 10 回答“从哪里取”，单元号 0 回答“绑定到哪里”。** [setMaterial](../include/gl_lighting.hpp#L111) 只设置 uniform，实际绑定图片由 `Texture2D::bind` 完成。两处都用同一个 `diffuseUnit`，才能让着色器找到选中的图片。第 5 节还会区分这两个数与 OpenGL 纹理对象的句柄。
+
+### 2.3　为什么 SubMesh 只保存材质下标
+
+如果把整个 `ModelMaterial` 按值放进每个 `SubMesh`，四个轮胎就会各自保存一份材质参数。它们仍然可以通过纹理下标共享图片，但要统一修改高光指数，就得维护四份参数。单独建立材质表后，多个子网格可以引用同一份设置。
+
+以一辆假想的汽车为例。先假设四个轮胎的几何各不相同，但都使用同一种橡胶材质。
+
+```text
+meshes_[0]  车身 ─────────────────→ materials_[0]  车漆
+meshes_[1]  车窗 ─────────────────→ materials_[1]  玻璃
+meshes_[2]  左前轮 ──┐
+meshes_[3]  右前轮 ──┤
+meshes_[4]  左后轮 ──┼────────────→ materials_[2]  橡胶
+meshes_[5]  右后轮 ──┘
+```
+
+再改变一个条件。假如四个轮胎连几何也相同，且文件中的四个节点都引用同一个网格，就只需要一个轮胎 `SubMesh` 和四个不同的 `MeshInstance`。这与第 4 节的双三角形使用同一种机制。
+
+| 复用哪一层 | 判断依据 | 例子 |
+|---|---|---|
+| 共享几何及其材质 | 多个实例的 `meshIndex` 相同 | [双三角形](../model/instances.gltf) 的两个实例都引用 `meshes_[0]`，矩阵不同 |
+| 共享材质 | 多个子网格的 `materialIndex` 相同 | 汽车示意图中的四个不同轮胎网格 |
+| 共享图片 | 多个材质的纹理下标相同 | 风车门廊和旗帜的 `diffuseIndex` 都是 10，高光指数不同 |
+
+**设计边界**　当前 `materialIndex` 属于 `SubMesh`。因此，引用同一子网格的多个实例默认使用同一材质。如果要让同一份轮胎几何分别呈现新旧两种橡胶效果，可以将来给实例增加可选的材质下标，在绘制时优先使用它。当前接口只提供只读访问器，尚未实现这种覆盖。
+
+### 2.4　这些下标从哪里来
+
+在[加载器的节点遍历代码](../src/gl_model_loader.cpp#L169) 中，可以看到两次 `try_emplace`。它们把 Assimp 场景里的编号映射到本项目的数组下标。
+
+| Assimp 提供的数据 | 加载器做了什么 | Model 中的结果 |
+|---|---|---|
+| `aiNode::mMeshes[i]` | 用场景网格编号查 `meshIndices`，首次遇到时上传几何 | `MeshInstance::meshIndex` 指向 `meshes_` |
+| `aiMesh::mMaterialIndex` | 用场景材质编号查 `materialIndices`，首次遇到时读取材质 | `SubMesh::materialIndex` 指向 `materials_` |
+| `aiMaterial` 的贴图和高光属性 | [TextureCache::read](../src/gl_model_loader.cpp#L139) 解析外部贴图、内嵌图或纯色，保存高光指数 | `ModelMaterial` 记录两个纹理下标及 `settings` |
+| `aiNode::mTransformation` | 累乘父节点与当前节点的矩阵，每遇到一次网格引用就追加一个实例 | `MeshInstance::nodeToModel` 保存这次摆放的变换 |
+
+例如，若第一个读到的网格引用 Assimp 材质 7，而本地材质表还是空的，第一次插入会记录 `7 → 0`。此时子网格应保存 `entry->second`，即 0。另一个网格再次引用材质 7 时，`firstMaterial` 为假，继续复用下标 0。**风车样例中几列下标碰巧相等，代码仍需逐层查表。**
+
+**断点练习**　在 [设置模型矩阵的这一行](../include/gl_model.hpp#L41) 暂停，此时 `part` 和 `material` 都已取得。加载风车，观察 `material.diffuseIndex == 10` 的两次绘制，比较 `part.materialIndex` 和 `material.settings.shininess`。再打开双三角形，观察连续两次绘制的 `instance.meshIndex` 与 `instance.nodeToModel[3]`。前一个样例共享图片，后一个样例连几何也共享。
 
 ## 3　实验一 · 追踪一个四边形
 
@@ -144,7 +256,114 @@ Assimp 为位置、法线和 UV 分配独立的数组。循环每次取相同下
 
 这里节省了重复上传的开销。若想将重复实例合成一次绘制，还需提供实例矩阵属性并调用 `glDrawElementsInstanced`。当前实现保留逐次调用，便于观察 uniform 的变化。
 
-### 从模型空间走到屏幕
+<a id="aabb"></a>
+
+### 4.1　用 min_ 和 max_ 量出模型的大小
+
+两个三角形的局部原点相距 1。现在要把它们一起放到屏幕中央，模型到底有多宽？只看两个原点会漏掉向外伸出的顶点。我们需要找到**所有实例中最靠左和最靠右的顶点**，再对 Y、Z 轴做同样的事。
+
+[Model](../include/gl_model.hpp#L64) 用两个 `glm::vec3` 保存这六个数。它们确定了模型空间中的**轴对齐包围盒**（Axis-Aligned Bounding Box，AABB）。盒子的边与模型空间的 X、Y、Z 轴平行。
+
+| 成员 | X 分量 | Y 分量 | Z 分量 |
+|---|---|---|---|
+| `min_` | 最小 x | 最小 y | 最小 z |
+| `max_` | 最大 x | 最大 y | 最大 z |
+| `max_ - min_` | 宽度 | 高度 | 深度 |
+
+双三角形的所有顶点都在 `z = 0` 平面上，所以可以从正面把包围盒画成矩形。图中的实心点是三角形顶点，虚线表示边界。
+
+```text
+ y
+ 0.45   ┌······●···················●······┐ max_
+        ·     / \                 / \     ·
+        ·    /   \               /   \    ·
+ 0.15   ·   /     \      +      /     \   ·  + 为包围盒中心
+        ·  /       \           /       \  ·
+        · /         \         /         \ ·
+-0.15   ●─────────────●·····●─────────────●
+       min_                                → x
+      -0.85         -0.15  0.15         0.85
+```
+
+右上角 `max_ = (0.85, 0.45, 0)` 在三角形外面。最右侧的点贡献了 x，顶端的点贡献了 y。**包围盒的角可以由不同顶点的坐标组合而成。**
+
+### 4.2　为什么最小值一开始反而最大
+
+看[遍历前的初始化](../src/gl_model_loader.cpp#L165)。
+
+```cpp
+model.min_ = glm::vec3((std::numeric_limits<float>::max)());
+model.max_ = -model.min_;
+```
+
+先只考虑 X 轴。假设读到的三个 x 坐标依次为 `2, 5, 3`。如果最小值从 0 开始，每次取较小者都会留下 0，算出的宽度是 5，实际宽度只有 `5 - 2 = 3`。如果所有 x 都是负数，从 0 开始更新最大值也会犯同样的错误。
+
+所以先把 `min_` 的三个分量都设为最大的有限 float，约为 `3.4 × 10³⁸`，把 `max_` 设为它的相反数。第一个坐标有限的顶点会同时成为当前的最小值和最大值。注意 `std::numeric_limits<float>::min()` 返回最小的正规格化正浮点数，约为 `1.18 × 10⁻³⁸`。要直接取得最负的有限值可以用 `lowest()`。
+
+接着看[每个实例的顶点循环](../src/gl_model_loader.cpp#L186)。
+
+```cpp
+const auto& v = mesh.mVertices[j];
+const glm::vec3 p{transform * glm::vec4(v.x, v.y, v.z, 1.0f)};
+model.min_ = glm::min(model.min_, p);
+model.max_ = glm::max(model.max_, p);
+```
+
+这里有两个值得下断点的地方。
+
+1. **先统一坐标系。** `transform` 是从当前节点累乘到模型空间的矩阵。齐次坐标的最后一项为 1，平移会作用到这个点。若直接比较原始顶点，两个实例都会落在同一组局部坐标上。
+2. **再逐分量比较。** `glm::min` 分别选取两个向量中较小的 x、y、z，`glm::max` 同理。循环放在 `if (firstMesh)` 外面，因为同一份几何只上传一次，每个摆放位置都要参与边界计算。
+
+### 4.3　跟着两个实例手算一遍
+
+[instances.gltf](../model/instances.gltf) 的局部顶点是 `(-0.7, -0.6, 0)`、`(0.7, -0.6, 0)` 和 `(0, 0.6, 0)`。仍按第 4 节开头的顺序，先平移子节点，再执行父节点的缩放和平移。
+
+```text
+左侧最小 x = (-0.7 - 1) × 0.5        = -0.85
+右侧最大 x = ( 0.7 + 1) × 0.5        =  0.85
+两侧最小 y = -0.6 × 0.5 + 0.15       = -0.15
+两侧最大 y =  0.6 × 0.5 + 0.15       =  0.45
+```
+
+按文件中的左右顺序遍历，调试器里应该看到以下累计结果。小数经过了四舍五入。
+
+| 已处理的实例 | `model.min_` | `model.max_` | 当前宽度 |
+|---|---|---|---:|
+| 仅左侧 | (-0.85, -0.15, 0) | (-0.15, 0.45, 0) | 0.70 |
+| 左右两侧 | (-0.85, -0.15, 0) | (0.85, 0.45, 0) | 1.70 |
+
+现在可以回答开头的问题了。两个原点相距 1，左右各多出 0.35，模型总宽度为 **1.70**。如果漏乘 `transform`，读到的宽度会是原始三角形的 1.40。若只统计首次上传的实例，宽度则会是 0.70。
+
+### 4.4　用包围盒居中和缩放
+
+[Model::center() 与 radius()](../include/gl_model.hpp#L53) 从这两个角算出盒子的中心与空间对角线的一半。
+
+```cpp
+glm::vec3 center() const { return (min_ + max_) * 0.5f; }
+float radius() const { return glm::length(max_ - min_) * 0.5f; }
+```
+
+双三角形的尺寸为 `(1.70, 0.60, 0)`，中心为 `(0, 0.15, 0)`，半径为 `√(1.70² + 0.60²) / 2 ≈ 0.9014`。虽然深度为 0，宽和高仍然给出了有效半径。
+
+**为什么取半条对角线？** 从盒子中心到八个角的距离相同，盒子内所有点都不会更远。因此以这个距离为半径的球能包住整个模型。对形状不规则的模型，这个球可能偏大。盒子中心也可能落在空隙中，就像图里两个三角形之间的加号。
+
+[ModelDemo](../src/model_demo.cpp#L63) 用这个结果构造世界矩阵。
+
+```cpp
+const auto world = glm::scale(glm::mat4(1), glm::vec3(1 / model.radius())) *
+                   glm::translate(glm::mat4(1), -model.center());
+```
+
+矩阵从右向左作用。先把包围盒中心移到原点，再沿三个轴统一缩放，让包围球半径变成 1。变换后的位置可以直接写成 `(p - center) / radius`。加载器在返回前会拒绝空模型、非有限半径和零半径，避免后续除以零。
+
+| 模型 | 包围盒中心 | 半径约值 | 统一缩放倍数约值 |
+|---|---|---:|---:|
+| [双三角形](../model/instances.gltf) | (0, 0.15, 0) | 0.9014 | 1.1094 |
+| [风车](../model/windmill/windmill.obj) | (0, 1.84685, 0) | 3.7919 | 0.2637 |
+
+**动手验证**　在 [ModelLoader::load 返回前](../src/gl_model_loader.cpp#L198) 观察 `model.min_` 与 `model.max_`，再在构造 `world` 的位置查看中心和半径。风车的最低点为 −0.45，最高点为 4.1437，两者平均值正好是 1.84685。试着只保留缩放，预测风车会向屏幕哪一侧偏移，再运行验证。完成后恢复原来的矩阵。
+
+### 4.5　从模型空间走到屏幕
 
 完整的变换关系为
 
@@ -154,9 +373,13 @@ clip = projection × view × world × nodeToModel × localPosition
                              uniform model
 ```
 
-[ModelDemo](../src/model_demo.cpp) 用变换后的顶点计算包围盒中心和半对角线长度，再通过 `world = S(1/radius) × T(-center)` 统一观察尺度。把模型放到原有场景时，可以直接给 `draw` 传自己的世界矩阵。顶点着色器用逆转置矩阵处理法线，以适应非均匀缩放。不要将任一缩放轴设为零，否则矩阵不可逆。
+第 4.4 节改变的是 `world`，相机的 `view` 和 `projection` 仍由演示程序单独设置。统一观察尺度有助于切换模型，画面能否完整容纳模型还取决于相机距离、视场角和窗口宽高比。把模型放到原有场景时，可以直接给 `draw` 传自己的世界矩阵。顶点着色器用逆转置矩阵处理法线，以适应非均匀缩放。不要将任一缩放轴设为零，否则矩阵不可逆。
 
 注意测试与演示的区别。测试给 `world`、`view`、`projection` 都传单位矩阵，所以可以直接用 ±0.5 预测像素。演示程序额外做了居中、相机旋转与透视投影。
+
+**以后还能用在哪里？** 视锥体剔除可以先检查整个盒子是否位于视野外。碰撞检测和鼠标拾取可以用盒子排除明显不相交的物体，再检查三角形。包围球的投影大小也能帮助选择细节层次（LOD）。
+
+使用这些算法时要把参与比较的量放在同一坐标系。这里的 `min_` 和 `max_` 已包含节点变换，尚未包含 `world`。如果模型在世界中旋转，只变换这两个对角点可能漏掉其他方向的极值。一个简单做法是把模型空间包围盒的八个角都乘以 `world`，再逐分量求最小值和最大值，得到能覆盖模型的世界空间 AABB。
 
 ## 5　实验三 · 跟踪一张贴图
 
