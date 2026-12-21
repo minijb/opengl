@@ -1,6 +1,5 @@
 out
 vcpkg_installed
 .pi/
-temp/build/
 *.obj
 !model/**/*.obj

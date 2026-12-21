@@ -1,5 +1,5 @@
 ---
-title: 代码落位规则（src / include / place / temp 怎么选）
+title: 代码落位规则（src / include / place 怎么选）
 brief: 新写一个 .cpp/.hpp 时该放哪个目录,含 stb_impl.cpp 这个唯一例外案例。
 tags: [structure, code-organization]
 ---
@@ -12,7 +12,6 @@ tags: [structure, code-organization]
 | GL 封装类/工具的**声明与内联实现** | `include/` | 本项目封装库是 header-only 风格,GLObject CRTP 家族全在头文件里 |
 | 需要**独立编译单元**的实现 | `src/` | 并入 `add_executable` 列表;目前只有 main/tools/window/stb_impl 四个 |
 | 每课重写后的**旧版 main.cpp** | `place/` | 学习记录,只增不改,不进构建 |
-| **一次性**实验/验证脚本 | `temp/` | 仓库文化的实验区(曾有过 temp/build),git 跟踪但不进构建 |
 | 第三方单头库 | `include/` | 如 stb_image.h |
 
 ## 关键规则

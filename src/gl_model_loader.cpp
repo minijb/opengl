@@ -34,6 +34,7 @@ glm::mat4 toGlm(const aiMatrix4x4& m) {
             m.a4, m.b4, m.c4, m.d4};
 }
 
+// ai Mesh to mesh
 Mesh uploadMesh(const aiMesh& mesh) {
     if (!mesh.HasPositions() || !mesh.HasNormals() || !mesh.HasFaces())
         throw std::runtime_error("Missing positions, normals or faces");
@@ -140,12 +141,13 @@ struct TextureCache {
         aiColor3D diffuse{0.8f, 0.8f, 0.8f}, specular{0, 0, 0};
         material.Get(AI_MATKEY_COLOR_DIFFUSE, diffuse);
         material.Get(AI_MATKEY_COLOR_SPECULAR, specular);
-        float shininess = 32.0f;
-        material.Get(AI_MATKEY_SHININESS, shininess);
-        if (!std::isfinite(shininess) || shininess <= 0) shininess = 32.0f;
-        return {resolve(material, aiTextureType_DIFFUSE, diffuse),
-                resolve(material, aiTextureType_SPECULAR, specular),
-                TexturedMaterial{0, 1, shininess}};
+        ModelMaterial result{resolve(material, aiTextureType_DIFFUSE, diffuse),
+                             resolve(material, aiTextureType_SPECULAR, specular)};
+        float shininess = 0.0f;
+        if (material.Get(AI_MATKEY_SHININESS, shininess) == AI_SUCCESS &&
+            std::isfinite(shininess) && shininess > 0)
+            result.shininess = shininess;
+        return result;
     }
 };
 } // namespace
@@ -161,14 +163,14 @@ Model ModelLoader::load(const std::filesystem::path& file) {
 
     Model model;
     TextureCache cache{*scene, file.parent_path(), model.textures_};
-    std::unordered_map<unsigned, std::size_t> meshIndices, materialIndices;
+    std::unordered_map<unsigned, std::size_t> meshIndices, materialIndices; // key : assimp index , value : model._xxx index
     model.min_ = glm::vec3((std::numeric_limits<float>::max)());
     model.max_ = -model.min_;
 
     // 第一次遇到某个网格才上传，之后复用。节点表仍保留每一次引用。
     auto visit = [&](auto& self, const aiNode& node, const glm::mat4& parent) -> void {
         const auto transform = parent * toGlm(node.mTransformation);
-        for (unsigned i = 0; i < node.mNumMeshes; ++i) {
+        for (unsigned i = 0; i < node.mNumMeshes; ++i) { // 将所有的 mesh 进行创建
             const auto id = node.mMeshes[i];
             const auto& mesh = *scene->mMeshes[id];
             if (!(mesh.mPrimitiveTypes & aiPrimitiveType_TRIANGLE)) continue;

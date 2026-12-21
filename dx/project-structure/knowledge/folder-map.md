@@ -26,7 +26,6 @@ tags: [structure, directory]
 |---|---|---|
 | `place/` | 学习记录存档:每课推进后被替换的上一版 main.cpp 原样快照,**只增不改**(git 负责"改",这里负责"留") | 构建 ✗ / git ✓ |
 | `docs/` | 调研报告:graphics_api_data_structures.md(图形 API 数据结构 8 项目取证)、modern_cpp_idioms.md([[nodiscard]]/CRTP 等) | 构建 ✗ / git ✓ |
-| `temp/` | 实验区:一次性工具与验证脚本(verify_screenshot.py 等),不进构建 | 构建 ✗ / git ✓ |
 | `dx/` | 知识库工作区(本体系):每个 dx = 一个文件夹(DESC.md + knowledge/reference/spec + 脚本生成的 INDEX.json) | 构建 ✗ / git ✓ |
 
 ## 构建产物（gitignore,不提交）

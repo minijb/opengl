@@ -1,3 +1,4 @@
+#include "gl_lighting.hpp"
 #include "gl_model_loader.hpp"
 #include "window.hpp"
 

@@ -15,7 +15,7 @@ father: null
 新人（或隔几个月回来的自己）上手时快速定位"东西在哪、新东西放哪"；新增源文件、资产目录时知道往哪个 CMake 列表里接线。配套知识文件：
 
 - `knowledge/folder-map.md` —— 全部目录一览表（角色/参与构建?/git 跟踪?）
-- `knowledge/code-placement.md` —— 写代码时的落位规则（src/include/place/temp 怎么选）
+- `knowledge/code-placement.md` —— 写代码时的落位规则（src/include/place 怎么选）
 - `knowledge/asset-dir-wiring.md` —— 新增资产目录（shader/texture/model 同类）的三步接线
 
 ## 与父级的关系

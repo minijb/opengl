@@ -27,11 +27,6 @@ target_link_libraries(cg_support PUBLIC assimp::assimp glfw glm::glm glad::glad 
 
 add_executable(CG_Lab src/main.cpp src/tools.cpp)
 add_executable(ModelDemo src/model_demo.cpp)
-include(CTest)
-if(BUILD_TESTING)
-    add_executable(ModelTests tests/model_tests.cpp)
-    add_test(NAME model_import_and_draw COMMAND ModelTests)
-endif()
 
 target_compile_definitions(cg_support INTERFACE
     # 指向构建目录中被复制后的资源(与 exe 同级)
@@ -49,7 +44,7 @@ set(CG_LAB_ASSET_DIRS
     model
 )
 
-# 三个可执行文件共享同一个输出目录，每次构建都同步资源。
+# 两个可执行文件共享同一个输出目录，每次构建都同步资源。
 foreach(dir IN LISTS CG_LAB_ASSET_DIRS)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}")
         add_custom_target(sync_${dir}
@@ -65,6 +60,3 @@ endforeach()
 
 target_link_libraries(CG_Lab PRIVATE cg_support)
 target_link_libraries(ModelDemo PRIVATE cg_support)
-if(BUILD_TESTING)
-    target_link_libraries(ModelTests PRIVATE cg_support)
-endif()

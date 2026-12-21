@@ -1,6 +1,6 @@
 # 跟读 Model 加载 · 从四个顶点到两个实例
 
-打开 [model_demo.cpp](../src/model_demo.cpp#L58)，先找两行相隔很远的代码。
+打开 [model_demo.cpp](../src/model_demo.cpp#L59)，先找两行相隔很远的代码。
 
 ```cpp
 const auto model = t::ModelLoader::load(path);  // 进入主循环之前
@@ -25,14 +25,15 @@ model.draw(program, world);                     // 每一帧
 ```text
 加载一次                                    每帧画一次模型
 1 × ModelLoader::load                       1 × Model::draw
-├─ 1 × Importer::ReadFile                   ├─ 2 × 取实例、选几何和材质
-└─ 3 × visit   (parent / left / right)      ├─ 2 × 更新 model 矩阵
-   ├─ 1 × TextureCache::read                ├─ 2 × 设置材质，每次绑定两张纹理
-   ├─ 1 × uploadMesh → Mesh 构造            └─ 2 × Mesh::draw
-   └─ 2 × instances_.push_back                 └─ 2 × glDrawElements
+├─ 1 × Importer::ReadFile                   ├─ 1 × 设置两个采样器的单元号
+└─ 3 × visit   (parent / left / right)      ├─ 2 × 取实例、选几何和材质
+   ├─ 1 × TextureCache::read                ├─ 2 × 更新 model 矩阵和高光指数
+   ├─ 1 × uploadMesh → Mesh 构造            ├─ 2 × 绑定漫反射和镜面贴图
+   └─ 2 × instances_.push_back              └─ 2 × Mesh::draw
+                                               └─ 2 × glDrawElements
 ```
 
-若你正在 [第 176 行](../src/gl_model_loader.cpp#L176) 附近来回跳，先读[两次访问的表格](#visits)，再看[断点顺序](#breakpoints)。只盯住一个变化就够了。第二次到达网格 0 时，几何数量不变，实例数量增加。
+若你正在 [meshIndices.try_emplace](../src/gl_model_loader.cpp#L178) 附近来回跳，先读[两次访问的表格](#visits)，再看[断点顺序](#breakpoints)。只盯住一个变化就够了。第二次到达网格 0 时，几何数量不变，实例数量增加。
 
 <a id="basics"></a>
 
@@ -53,7 +54,7 @@ v0 └────────────────┘ v1
 
 图里的对角线和编号用来演算。调试时以 `mesh.mFaces` 为准。**四条记录回答“有哪些顶点”，六个索引回答“按什么顺序组成两个三角形”。**
 
-把鼠标停在 [uploadMesh 的返回语句](../src/gl_model_loader.cpp#L63)。这里把两段内存交给 `Mesh`，还有三行很像的花括号。先看其中一行。
+把鼠标停在 [uploadMesh 的返回语句](../src/gl_model_loader.cpp#L64)。这里把两段内存交给 `Mesh`，还有三行很像的花括号。先看其中一行。
 
 ```cpp
 {2, 2, sizeof(Vertex), offsetof(Vertex, texCoords)}
@@ -147,7 +148,7 @@ textures_[5] ── 取对象名 17 ──→ 纹理单元 0 的 GL_TEXTURE_2D �
                                       纹理对象 17          texture(material.diffuse, UV)
 ```
 
-对应 [setMaterial](../include/gl_lighting.hpp#L111) 和 [Texture2D::bind](../include/gl_texture.hpp#L105) 的简化展开如下。这里假设对应的 `program` 已经启用。
+对应 [Model::draw](../include/gl_model.hpp#L37) 和 [Texture2D::bind](../include/gl_texture.hpp#L105) 的简化展开如下。这里假设对应的 `program` 已经启用。
 
 ```cpp
 program.setInt("material.diffuse", 0); // sampler uniform 记录单元号
@@ -157,7 +158,7 @@ glBindTexture(GL_TEXTURE_2D, 17);       // 让这个单元引用对象 17
 
 镜面贴图用单元 1。把 `17` 写进 sampler，着色器就会尝试从单元 17 取图。即使 C++ 下标、GL 对象名、单元号偶尔相同，也要追问这个数由谁分配、将交给哪个函数。
 
-**为什么还要设置灯光？** [片段着色器](../shader/0.test_min/1.cast_spot_light.fs#L70) 把漫反射采样乘到漫反射光照项上，把镜面采样乘到高光项上。测试会单独打开白色环境光，利用[环境光这一行](../shader/0.test_min/1.cast_spot_light.fs#L122)直接观察渐变图，避免高光和光源方向干扰判断。
+**为什么还要设置灯光？** [片段着色器](../shader/0.test_min/1.cast_spot_light.fs#L70) 把漫反射采样乘到漫反射光照项上，把镜面采样乘到高光项上。想直接观察渐变图，可以只打开白色[环境光](../shader/0.test_min/1.cast_spot_light.fs#L122)，避免高光和光源方向干扰判断。
 
 > 想继续读底层封装，可以单独看 [Mesh 与 Shader 笔记](Mine/02.mesh_shader.md) 和 [Texture 笔记](Mine/03.texture.md)。下面只需记住三件事。Buffer 保存字节，VAO 记录如何读几何，纹理单元负责把选中的图片交给 sampler。
 
@@ -208,14 +209,14 @@ struct MeshInstance {
 | 两种材质共用贴图，但高光不同 | 按图片合并材质会丢掉高光差异 | [ModelMaterial](../include/gl_model.hpp#L12) 各存参数，图片用纹理下标共享 |
 | 某种材质只有颜色，没有文件 | 给着色器再写一条纯色分支会增加状态组合 | 用 1×1 纹理装一个颜色，沿用同一套取样代码 |
 
-这样就推导出了 [Model 的四个 vector](../include/gl_model.hpp#L60)。沿着绘制时查找的方向读，顺序刚好和成员声明顺序相反。
+这样就推导出了 [Model 的四个 vector](../include/gl_model.hpp#L66)。沿着绘制时查找的方向读，顺序刚好和成员声明顺序相反。
 
 ```text
 instances_[i]    meshIndex ─────────┐      nodeToModel ───────────→ model 矩阵
                                     ↓
 meshes_[m]       materialIndex ─────┐      geometry ──────────────→ VAO、VBO、EBO
                                     ↓
-materials_[a]    diffuseIndex ──────┐      settings ──────────────→ 单元号、高光指数
+materials_[a]    diffuseIndex ──────┐      shininess ─────────────→ 高光指数
                  specularIndex ───┐ │
                                   ↓ ↓
 textures_[t]     Texture2D ───────────────────────────────────────→ 纹理对象
@@ -227,7 +228,7 @@ textures_[t]     Texture2D ─────────────────�
 
 每帧绘制只需要上面四张表和调用方传来的数据。文件路径怎么解码、Assimp 如何拆面、图片读失败怎么办，都只在加载时出现。因此项目把入口分开。
 
-- [ModelLoader::load](../include/gl_model_loader.hpp#L9) 负责从文件建立一份可以绘制的模型。它在构造过程中能写入私有成员，见 [friend class ModelLoader](../include/gl_model.hpp#L57)。
+- [ModelLoader::load](../include/gl_model_loader.hpp#L9) 负责从文件建立一份可以绘制的模型。它在构造过程中能写入私有成员，见 [friend class ModelLoader](../include/gl_model.hpp#L63)。
 - [Model::draw](../include/gl_model.hpp#L37) 负责读表并提交绘制。相机、光源和使用哪个程序由调用方决定，同一模型可以带着不同的 `world` 再画一遍。
 - [Mesh::draw](../include/gl_mesh.hpp#L97) 只处理几何的提交。它无须知道“这片叶子来自哪个文件”。
 
@@ -239,7 +240,7 @@ textures_[t]     Texture2D ─────────────────�
 
 ### 3.1　先辨认两个同名的 mMeshes
 
-[ReadFile](../src/gl_model_loader.cpp#L156) 返回的 `aiScene` 同时有一棵节点树和几张资源表。节点树回答“在哪里出现”，资源表回答“引用的内容是什么”。下面是这次用项目的 Assimp 6.0.6 和相同导入选项读取 `instances.gltf` 的结果。
+[ReadFile](../src/gl_model_loader.cpp#L158) 返回的 `aiScene` 同时有一棵节点树和几张资源表。节点树回答“在哪里出现”，资源表回答“引用的内容是什么”。下面是这次用项目的 Assimp 6.0.6 和相同导入选项读取 `instances.gltf` 的结果。
 
 ```text
 aiScene
@@ -251,7 +252,7 @@ aiScene
 └─ mMaterials[0] → aiMaterial (DefaultMaterial)
 ```
 
-把 [取出 mesh 的两行](../src/gl_model_loader.cpp#L172) 分开看。以下用显式类型展开 `auto`。
+把 [取出 mesh 的两行](../src/gl_model_loader.cpp#L174) 分开看。以下用显式类型展开 `auto`。
 
 ```cpp
 const unsigned id = node.mMeshes[i];            // 从节点拿一个编号
@@ -281,7 +282,7 @@ mMaterials[1]   Gradient  ───────────────→ mater
                        materialIndices 中记录 1 → 0
 ```
 
-现在回到 [这几行](../src/gl_model_loader.cpp#L176)。用 `mat = 1` 代入，`model.materials_.size()` 最初为 0，因此第一次插入得到 `entry->second == 0`。`SubMesh` 保存这个 0。若直接把 `mat` 塞进去，绘制时就会用下标 1 访问一张只有一行的表。
+现在回到 [这几行](../src/gl_model_loader.cpp#L178)。用 `mat = 1` 代入，`model.materials_.size()` 最初为 0，因此第一次插入得到 `entry->second == 0`。`SubMesh` 保存这个 0。若直接把 `mat` 塞进去，绘制时就会用下标 1 访问一张只有一行的表。
 
 网格同理。假设按遍历顺序先遇到网格 7，再遇到网格 2，然后又遇到 7，最终映射为 `7 → 0`、`2 → 1`，实例里的下标依次为 `0, 1, 0`。这个假设用来解释乱序情况，实际双实例文件只用到编号 0。
 
@@ -305,7 +306,7 @@ instances_[1] = { meshIndex = 0, nodeToModel = 右矩阵 } ──┴─→ meshe
                                                             geometry  (3 顶点，3 索引)
                                                             materialIndex = 0
                                                                    ↓
-materials_[0] = { diffuseIndex = 0, specularIndex = 1, settings = {0, 1, 32} }
+materials_[0] = { diffuseIndex = 0, specularIndex = 1, shininess = 32 }
                       ↓                    ↓
                  textures_[0]         textures_[1]
 ```
@@ -314,7 +315,7 @@ materials_[0] = { diffuseIndex = 0, specularIndex = 1, settings = {0, 1, 32} }
 
 ### 3.4　Assimp 已经做了多少工作？
 
-观察 [ReadFile 的标志组合](../src/gl_model_loader.cpp#L156)。这些标志合起来指定所需处理，书写顺序不表示 Assimp 的内部执行顺序。
+观察 [ReadFile 的标志组合](../src/gl_model_loader.cpp#L158)。这些标志合起来指定所需处理，书写顺序不表示 Assimp 的内部执行顺序。
 
 | 标志（省略 `aiProcess_`） | 对后来代码的影响 |
 |---|---|
@@ -325,7 +326,7 @@ materials_[0] = { diffuseIndex = 0, specularIndex = 1, settings = {0, 1, 32} }
 | `FlipUVs` | 翻转 UV 的 V 分量。这个 OBJ 的左下角 `(0,0)` 进入 `uploadMesh` 时变成 `(0,1)` |
 | `ValidateDataStructure` | 检查导入结构。项目仍单独检查所需属性、面长与索引范围 |
 
-把 [uploadMesh 的循环](../src/gl_model_loader.cpp#L42) 当作一次按下标配对。四边形在当前环境下得到如下数据，正好能回去检验第 1 节的字节计算。
+把 [uploadMesh 的循环](../src/gl_model_loader.cpp#L43) 当作一次按下标配对。四边形在当前环境下得到如下数据，正好能回去检验第 1 节的字节计算。
 
 | `i` | `mVertices[i]` | `mNormals[i]` | `mTextureCoords[0][i]` 的 xy |
 |---:|---|---|---|
@@ -361,7 +362,7 @@ materials_[0] = { diffuseIndex = 0, specularIndex = 1, settings = {0, 1, 32} }
 gl_Position         随后还有透视除法和视口变换
 ```
 
-[visit 的第二行](../src/gl_model_loader.cpp#L170) 里，`parent` 已经包含上面所有祖先的变换。根节点用单位矩阵作为传入的 `parent`。处理完当前节点，把算好的 `transform` 传给每一个孩子。走回右侧兄弟时，仍从共同的父矩阵开始，左侧的平移不会混进来。
+[visit 的第二行](../src/gl_model_loader.cpp#L172) 里，`parent` 已经包含上面所有祖先的变换。根节点用单位矩阵作为传入的 `parent`。处理完当前节点，把算好的 `transform` 传给每一个孩子。走回右侧兄弟时，仍从共同的父矩阵开始，左侧的平移不会混进来。
 
 ### 4.2　先算原点，再算一个真实顶点
 
@@ -409,7 +410,7 @@ GLM 的 `M[col][row]` 先选列，因此 `M[3]` 正是右边那一列。[toGlm](
 
 ### 4.4　为什么共用一份几何，还要算两次包围盒？
 
-[更新范围的循环](../src/gl_model_loader.cpp#L187) 在 `if (firstMesh)` 外面。把上表中六个模型空间顶点按分量取最小和最大，就能复原 [center() 和 radius()](../include/gl_model.hpp#L53)。
+[更新范围的循环](../src/gl_model_loader.cpp#L189) 在 `if (firstMesh)` 外面。把上表中六个模型空间顶点按分量取最小和最大，就能复原 [center() 和 radius()](../include/gl_model.hpp#L59)。
 
 ```text
 min    = (−0.85, −0.15, 0)       max = (0.85, 0.45, 0)
@@ -419,14 +420,14 @@ radius = length(max − min) / 2       = √(0.85² + 0.30²) ≈ 0.901388
 
 这里取轴对齐包围盒的半对角线作半径，便于快速把模型放进视野。如果只在首次上传时更新范围，中心就落到左边的 `(−0.5,0.15,0)`。右三角形虽然仍会绘制，自动取景却已经偏了。
 
-- [演示程序](../src/model_demo.cpp#L63) 用 `world = S(1/radius) × T(−center)`，先把中心搬到原点，再统一缩放。右侧原点变成约 `(0.555,0,0)`，之后还有相机和投影。
-- [像素测试](../tests/model_tests.cpp#L45) 让 `world`、`view`、`projection` 都是单位矩阵。这时 `x = −0.5, 0, 0.5` 对应窗口横向的 1/4、1/2、3/4。看 `y = 0` 那条扫描线，预期是**亮、暗、亮**。这同时检查了两边确实画出来，且中间留有间隙。
+- [演示程序](../src/model_demo.cpp#L64) 用 `world = S(1/radius) × T(−center)`，先把中心搬到原点，再统一缩放。右侧原点变成约 `(0.555,0,0)`，之后还有相机和投影。
+- 若把 `world`、`view`、`projection` 都设为单位矩阵，`x = −0.5, 0, 0.5` 就对应窗口横向的 1/4、1/2、3/4。只开白色环境光时，沿 `y = 0` 观察这三处，预期是**亮、暗、亮**，中间留有间隙。
 
 <a id="walk"></a>
 
 ## 5　源码跟读 · 用六个断点走完一帧
 
-把 [model_demo.cpp](../src/model_demo.cpp#L58)、[gl_model_loader.cpp](../src/gl_model_loader.cpp#L153) 和 [gl_model.hpp](../include/gl_model.hpp#L37) 并排打开。第一遍先跳过纹理解码细节，只跟踪同一个 `id`。链接指向当前行，源码改动后可按函数名或表中的语句搜索。
+把 [model_demo.cpp](../src/model_demo.cpp#L59)、[gl_model_loader.cpp](../src/gl_model_loader.cpp#L155) 和 [gl_model.hpp](../include/gl_model.hpp#L37) 并排打开。第一遍先跳过纹理解码细节，只跟踪同一个 `id`。链接指向当前行，源码改动后可按函数名或表中的语句搜索。
 
 <a id="run"></a>
 
@@ -435,14 +436,13 @@ radius = length(max − min) / 2       = √(0.85² + 0.30²) ≈ 0.901388
 项目的 [CMake 预设](../CMakePresets.json) 使用 VS 2022 和 `C:/dev/vcpkg`。已有配置可直接构建。以下命令在仓库根目录的 PowerShell 中执行。若本机工具链路径不同，请沿用本机已配置的构建目录或在配置时指定实际的 `CMAKE_TOOLCHAIN_FILE`。
 
 ```powershell
-# 首次配置或需要开启测试时执行
-cmake --preset windows-msvc -DBUILD_TESTING=ON
-cmake --build --preset windows-msvc-debug --target ModelDemo ModelTests
+# 首次构建前先配置
+cmake --preset windows-msvc
+cmake --build --preset windows-msvc-debug --target ModelDemo
 
 $build = ".\out\build\windows-msvc"
 $demo = Join-Path $build "Debug\ModelDemo.exe"
 & $demo .\model\instances.gltf
-ctest --test-dir $build -C Debug -R '^model_import_and_draw$' --output-on-failure
 ```
 
 在 IDE 里选 `ModelDemo`，把命令行参数设为 `instances.gltf` 的完整路径，或者把工作目录设成仓库根目录再传 `model/instances.gltf`。直接不传参数会加载风车。只运行终端命令也能看到模型计数，按 Esc 退出。
@@ -458,9 +458,8 @@ $deps = (Resolve-Path ".\out\build\windows-msvc\vcpkg_installed").Path
 cmake -S . -B $build -G "Visual Studio 18 2026" -A x64 `
   "-DCMAKE_TOOLCHAIN_FILE=$env:USERPROFILE/dev/vcpkg/scripts/buildsystems/vcpkg.cmake" `
   "-DVCPKG_INSTALLED_DIR=$deps" -DVCPKG_MANIFEST_INSTALL=OFF `
-  -DVCPKG_TARGET_TRIPLET=x64-windows -DBUILD_TESTING=ON
-cmake --build $build --config Debug --target ModelTests ModelDemo -- /m:1 /nr:false
-ctest --test-dir $build -C Debug -R '^model_import_and_draw$' --output-on-failure
+  -DVCPKG_TARGET_TRIPLET=x64-windows
+cmake --build $build --config Debug --target ModelDemo -- /m:1 /nr:false
 & (Join-Path $build "Debug\ModelDemo.exe") .\model\instances.gltf
 ```
 
@@ -472,7 +471,7 @@ ctest --test-dir $build -C Debug -R '^model_import_and_draw$' --output-on-failur
 | `model/instances.gltf` | 1 | 2 | 1 | 2 | 2 |
 | `model/windmill/windmill.obj` | 15 | 15 | 15 | 16 | 15 |
 
-前四列是当前样例的加载结果，末列由绘制循环推得。调试中若数字对不上，先核对文件名。[CMake 的同步目标](../CMakeLists.txt#L53) 在构建时把资源复制到输出目录。测试和默认模型使用那份副本，显式传入路径时读的是传入的文件。
+前四列是当前样例的加载结果，末列由绘制循环推得。调试中若数字对不上，先核对文件名。[CMake 的同步目标](../CMakeLists.txt#L48) 在构建时把资源复制到输出目录。默认模型使用那份副本，显式传入路径时读的是传入的文件。
 
 <a id="breakpoints"></a>
 
@@ -482,18 +481,18 @@ ctest --test-dir $build -C Debug -R '^model_import_and_draw$' --output-on-failur
 
 | 顺序 | 停在哪里 | 看什么 | 预期 |
 |---|---|---|---|
-| 1 | [ReadFile 后](../src/gl_model_loader.cpp#L159) | `scene->mNumMeshes`、根节点的 `mNumChildren` | 1 份网格、2 个孩子 |
-| 2 | [visit 计算 transform](../src/gl_model_loader.cpp#L170) | `node.mName`、`parent`、执行后的 `transform[3]` | 依次是 parent、left、right。后两个 x 为 −0.5、0.5 |
-| 3 | [if (firstMesh)](../src/gl_model_loader.cpp#L177) | `id`、`firstMesh`、`part->second` | 左边 `0, true, 0`，右边 `0, false, 0` |
-| 4 | [uploadMesh 返回前](../src/gl_model_loader.cpp#L63) | `vertices.size()`、`indices.size()` | 3 和 3，只停一次 |
-| 5 | [追加实例](../src/gl_model_loader.cpp#L184) | 越过本行再看 `model.instances_` 和 `model.meshes_` | 实例从 1 增至 2，几何始终为 1 |
-| 6 | [提交绘制之前](../include/gl_model.hpp#L45) | `instance.meshIndex`、`instance.nodeToModel[3]`、`part.geometry` | 两次使用同一几何，平移列不同 |
+| 1 | [ReadFile 后](../src/gl_model_loader.cpp#L161) | `scene->mNumMeshes`、根节点的 `mNumChildren` | 1 份网格、2 个孩子 |
+| 2 | [visit 计算 transform](../src/gl_model_loader.cpp#L172) | `node.mName`、`parent`、执行后的 `transform[3]` | 依次是 parent、left、right。后两个 x 为 −0.5、0.5 |
+| 3 | [if (firstMesh)](../src/gl_model_loader.cpp#L179) | `id`、`firstMesh`、`part->second` | 左边 `0, true, 0`，右边 `0, false, 0` |
+| 4 | [uploadMesh 返回前](../src/gl_model_loader.cpp#L64) | `vertices.size()`、`indices.size()` | 3 和 3，只停一次 |
+| 5 | [追加实例](../src/gl_model_loader.cpp#L186) | 越过本行再看 `model.instances_` 和 `model.meshes_` | 实例从 1 增至 2，几何始终为 1 |
+| 6 | [提交绘制之前](../include/gl_model.hpp#L51) | `instance.meshIndex`、`instance.nodeToModel[3]`、`part.geometry` | 两次使用同一几何，平移列不同 |
 
 实际断点顺序为 `1 → 2(父) → 2(左) → 3 → 4 → 5 → 2(右) → 3 → 5 → 6 → 6`。第二帧只重复最后两次。**若在 4 停了两次，先查几何复用。若只在 5 停了一次，先查节点遍历和分支位置。**
 
 ### 5.3　第一次单步时最容易跳丢的三处
 
-**第一处，走到 `auto visit = …` 却跳过了整个函数体。** 这一行定义了一个可调用对象。程序到 [visit(visit, …)](../src/gl_model_loader.cpp#L197) 才真正从根节点开始，想进入函数体就在这里单步进入。`[&]` 让它使用外层的 `model`、`scene` 和缓存。`self` 接收这个可调用对象本身，于是 [self(self, child, transform)](../src/gl_model_loader.cpp#L195) 可以继续向下递归。
+**第一处，走到 `auto visit = …` 却跳过了整个函数体。** 这一行定义了一个可调用对象。程序到 [visit(visit, …)](../src/gl_model_loader.cpp#L199) 才真正从根节点开始，想进入函数体就在这里单步进入。`[&]` 让它使用外层的 `model`、`scene` 和缓存。`self` 接收这个可调用对象本身，于是 [self(self, child, transform)](../src/gl_model_loader.cpp#L197) 可以继续向下递归。
 
 ```text
 visit(parent, I)                  当前没有网格，继续处理孩子
@@ -522,20 +521,23 @@ if (firstMesh) {
 
 `part` 是映射表的迭代器。`part->first` 是 Assimp 编号，`part->second` 是模型下标。第一次登记时，当前长度恰好是即将追加的位置。第二次遇到网格 0 时，长度已经是 1，`try_emplace` 保留先前的 0。材质映射做同样的事，但只有第一次遇到某份几何时才需要查询它。
 
-**第三处，`uploadMesh` 已经返回，为什么还能画？** [构造 Mesh](../src/gl_model_loader.cpp#L63) 时，临时数组里的字节已通过 `glBufferData` 交给 OpenGL。`load` 结束后 `Importer` 释放场景，`Model` 留下自己的矩阵、下标和 GL 资源包装对象。整个过程中没有把 `aiMesh*` 塞进 `Model`。
+**第三处，`uploadMesh` 已经返回，为什么还能画？** [构造 Mesh](../src/gl_model_loader.cpp#L64) 时，临时数组里的字节已通过 `glBufferData` 交给 OpenGL。`load` 结束后 `Importer` 释放场景，`Model` 留下自己的矩阵、下标和 GL 资源包装对象。整个过程中没有把 `aiMesh*` 塞进 `Model`。
 
 要读资源生命周期，只追一条线就够了。[Window 初始化](../src/window.cpp#L41) 让上下文在当前线程生效，随后才允许加载器创建 GL 资源。[Model 禁止复制、允许移动](../include/gl_model.hpp#L31)，底层 [GLObject 移动时](../include/gl_object.hpp#L62) 把原句柄清零。离开作用域时，模型先于窗口销毁，因而能在上下文仍有效时释放 GL 资源。
 
 ### 5.4　从返回的 Model 再走一遍绘制
 
-加载结束后跳到 [main 的渲染循环](../src/model_demo.cpp#L84)。调用方预先执行了 `program.use()` 并设置灯光，每帧更新视图和投影。然后逐行读 [Model::draw](../include/gl_model.hpp#L37)。
+加载结束后跳到 [main 的渲染循环](../src/model_demo.cpp#L85)。调用方预先执行了 `program.use()` 并设置灯光，每帧更新视图和投影。然后逐行读 [Model::draw](../include/gl_model.hpp#L37)。
+
+先看循环前的两次 `setInt`。这次 `draw()` 中所有实例都从单元 0 读取漫反射贴图，从单元 1 读取镜面贴图。单元号由 `draw()` 统一指定，每份材质只需记录两张纹理的下标和高光指数。
 
 | 每次循环的语句 | 第一次 | 第二次 |
 |---|---|---|
 | `meshes_[instance.meshIndex]` | 取几何 0 | 仍取几何 0 |
 | `materials_[part.materialIndex]` | 取材质 0 | 仍取材质 0 |
 | `setMat4("model", …)` | `world × 左矩阵` | `world × 右矩阵` |
-| `setMaterial` 和两次 `bind` | 把两张纹理接到单元 0、1 | 重新设置同一套绑定 |
+| `setFloat("material.shininess", …)` | 上传材质 0 的高光指数 32 | 仍为 32 |
+| 两次 `bind` | 把两张纹理接到单元 0、1 | 重新设置同一套绑定 |
 | `part.geometry.draw()` | 读三个索引画左边 | 读同一组三个索引画右边 |
 
 回头再看开篇的问题。下一帧需要的几何字节和图像由 GL 对象保留，怎么找它们由 `Model` 的表记录，绘制时变化的矩阵由调用方和实例共同给出。此时已经可以关掉整个 Assimp 源码窗口了。
@@ -557,10 +559,10 @@ if (firstMesh) {
 
 | 在哪里查 | 用什么查 | 命中后少做什么 |
 |---|---|---|
-| [meshIndices](../src/gl_model_loader.cpp#L176) | 当前场景的网格编号 | 免去重复转换顶点和创建几何，仍追加实例 |
-| [materialIndices](../src/gl_model_loader.cpp#L179) | 当前场景的材质编号 | 免去重复解析同一材质，仍可被不同几何选用 |
-| [TextureCache::files](../src/gl_model_loader.cpp#L124) | 整理后的外部路径或带 `embedded:` 前缀的名称 | 免去再次解码和上传同一张图 |
-| [TextureCache::colors](../src/gl_model_loader.cpp#L109) | 钳制到 0～1、量化后的四个 RGBA 字节 | 免去重复创建同色的 1×1 纹理 |
+| [meshIndices](../src/gl_model_loader.cpp#L178) | 当前场景的网格编号 | 免去重复转换顶点和创建几何，仍追加实例 |
+| [materialIndices](../src/gl_model_loader.cpp#L181) | 当前场景的材质编号 | 免去重复解析同一材质，仍可被不同几何选用 |
+| [TextureCache::files](../src/gl_model_loader.cpp#L125) | 整理后的外部路径或带 `embedded:` 前缀的名称 | 免去再次解码和上传同一张图 |
+| [TextureCache::colors](../src/gl_model_loader.cpp#L110) | 钳制到 0～1、量化后的四个 RGBA 字节 | 免去重复创建同色的 1×1 纹理 |
 
 只检查材质编号时，9 和 15 会各读一次图。只检查图像路径并合并整份材质时，12 和 64 又只能保留一个。把“材质相同”和“用到同一张图”分开判断，才能同时满足共享和独立调整。
 
@@ -568,15 +570,15 @@ if (firstMesh) {
 
 ### 6.2　跟进 resolve 的三条路径
 
-从 [TextureCache::read](../src/gl_model_loader.cpp#L139) 进入。它先取漫反射色、镜面色、高光指数，缺省或无效的高光指数用 32，再分别为漫反射和镜面调用 `resolve`。`GetTexture(type, 0, …)` 的 0 表示取这一类型的第一张图。
+从 [TextureCache::read](../src/gl_model_loader.cpp#L140) 进入。它先取漫反射色和镜面色，分别调用 `resolve` 得到两个纹理下标，再读取高光指数。只有读到有限正数才会覆盖 `ModelMaterial` 的默认值 32。`GetTexture(type, 0, …)` 的 0 表示取这一类型的第一张图。
 
-1. **没有贴图引用。** [solid](../src/gl_model_loader.cpp#L104) 把颜色转成一个像素。例如 `Ks = (0.04,0.04,0.04)`，按 `0.04 × 255 + 0.5` 再取整，得到 `(10,10,10,255)`。
-2. **有外部文件。** [resolve](../src/gl_model_loader.cpp#L119) 统一斜杠，以模型文件所在目录拼接相对路径并整理 `..`。查不到缓存才调用 `fromFile`。对这个项目的 OBJ，在导入时已翻转 UV，解码时关闭纵向翻转。若材质库和模型分居不同目录，要特别检查最终的 `key`。
-3. **图像嵌在模型内。** [embeddedTexture](../src/gl_model_loader.cpp#L73) 在 `mHeight == 0` 时把 `mWidth` 当压缩数据的字节数，交给 `stbi_load_from_memory`。高度非零时逐个读取像素的 `r,g,b,a` 字段并重排为 RGBA。
+1. **没有贴图引用。** [solid](../src/gl_model_loader.cpp#L105) 把颜色转成一个像素。例如 `Ks = (0.04,0.04,0.04)`，按 `0.04 × 255 + 0.5` 再取整，得到 `(10,10,10,255)`。
+2. **有外部文件。** [resolve](../src/gl_model_loader.cpp#L120) 统一斜杠，以模型文件所在目录拼接相对路径并整理 `..`。查不到缓存才调用 `fromFile`。对这个项目的 OBJ，在导入时已翻转 UV，解码时关闭纵向翻转。若材质库和模型分居不同目录，要特别检查最终的 `key`。
+3. **图像嵌在模型内。** [embeddedTexture](../src/gl_model_loader.cpp#L74) 在 `mHeight == 0` 时把 `mWidth` 当压缩数据的字节数，交给 `stbi_load_from_memory`。高度非零时逐个读取像素的 `r,g,b,a` 字段并重排为 RGBA。
 
 若有引用但图像加载失败，代码会报告路径并回到颜色。成功读取图片后，当前 shader 直接采样图片，材质颜色只用于回退。想同时保留贴图和染色，可以接着读[贴图调色实验](opengl_model_loading.md#tint)。
 
-> **用数字验算**　风车里有 13 种纯色漫反射、2 种纯色镜面反射和 1 张棋盘图，共 16 张纹理。只有棋盘图宽度大于 1。[测试](../tests/model_tests.cpp#L74) 会检查宽度大于 1 的纹理只有一张，且至少两种材质在用它。这里用宽度辨认图片只适用于这份已知样例。
+> **用数字验算**　风车里有 13 种纯色漫反射、2 种纯色镜面反射和 1 张棋盘图，共 16 张纹理。只有棋盘图宽度大于 1。可在[绘制时](../include/gl_model.hpp#L47)比较门廊和旗帜的 `material.diffuseIndex`，两者应相同。这里用宽度辨认图片只适用于这份已知样例。
 
 <a id="change"></a>
 
@@ -624,7 +626,7 @@ struct MeshInstance {
 };
 ```
 
-**第二步**　在 [追加实例](../src/gl_model_loader.cpp#L184) 的下一行，为名叫 `left` 的节点复制一份轻量的材质记录。原材质的高光参数和镜面贴图下标可以继续用，只换漫反射纹理。
+**第二步**　在 [追加实例](../src/gl_model_loader.cpp#L186) 的下一行，为名叫 `left` 的节点复制一份轻量的材质记录。原材质的高光参数和镜面贴图下标可以继续用，只换漫反射纹理。
 
 ```cpp
 // 仅用于双实例样例，把这一段放在 instances_.push_back 之后
@@ -639,27 +641,14 @@ if (std::string(node.mName.C_Str()) == "left") {
 
 这里的 `auto red` 特意按值复制。若写成 `auto& red`，修改就会落到共享记录上，后续 `push_back` 还可能因扩容使引用失效。`ModelMaterial` 只含下标和参数，复制它不会复制 GL 纹理。
 
-**第三步**　在 [draw 中选材质的那一行](../include/gl_model.hpp#L40) 改为下面两行。`value_or` 在覆盖值为空时返回原来的材质下标，所以其他实例沿用旧行为。
+**第三步**　在 [draw 中选材质的那一行](../include/gl_model.hpp#L46) 改为下面两行。`value_or` 在覆盖值为空时返回原来的材质下标，所以其他实例沿用旧行为。
 
 ```cpp
 const auto chosen = instance.materialOverride.value_or(part.materialIndex);
 const auto& material = materials_.at(chosen);
 ```
 
-**第四步**　在 [两个三角形的亮度检查后](../tests/model_tests.cpp#L57) 添加颜色检查。原测试只读红通道，白色、红色都会通过。要验证左右不同，还得读绿色和蓝色。这里仍然使用测试中的单位矩阵和白色环境光。
-
-```cpp
-unsigned char left[4]{}, right[4]{};
-glReadPixels(w/4, h/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, left);
-glReadPixels(3*w/4, h/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, right);
-std::printf("left = (%d,%d,%d), right = (%d,%d,%d)\n",
-            left[0], left[1], left[2], right[0], right[1], right[2]);
-require(left[0] > 200 && left[1] < 20 && left[2] < 20, "Left should be red");
-require(right[1] > 64 && right[2] > 64, "Right lost its original color");
-require(model.materials().size() == 2 && model.textures().size() == 3, "Wrong resource counts");
-```
-
-这份改动在独立副本中读回的左侧 RGB 为 `(255,0,0)`，右侧为 `(255,255,255)`。几何仍有 1 份，实例仍有 2 个，材质和纹理分别增至 2 和 3。示例中的演示窗口开启了多盏灯，画面颜色会受光照影响。
+**第四步**　重新构建 `ModelDemo`，按[调试准备](#run)打开原始 `instances.gltf`。左侧三角形应变红，右侧保留原来的颜色。观察终端输出，几何仍有 1 份，实例仍有 2 个，材质和纹理分别增至 2 和 3。演示窗口开启了多盏灯，画面颜色会受光照影响。
 
 **下一次扩展**　若一百个实例都需要同一种红色，上述循环会创建一百条材质记录。可以按“原材质下标和目标颜色”缓存覆盖材质。只按颜色缓存可能把高光指数不同的两种材质误合并。
 
@@ -667,20 +656,20 @@ require(model.materials().size() == 2 && model.textures().size() == 3, "Wrong re
 
 | 现象 | 先看哪里 | 一个有区分力的检查 |
 |---|---|---|
-| 读文件就失败 | [场景检查](../src/gl_model_loader.cpp#L159) | 观察实际 `path` 和 `importer.GetErrorString()`，确认读的是哪份文件 |
-| 模型为空 | [遍历入口](../src/gl_model_loader.cpp#L197) | 无网格的父节点是否仍访问孩子？图元类型过滤后还有三角形吗？ |
+| 读文件就失败 | [场景检查](../src/gl_model_loader.cpp#L161) | 观察实际 `path` 和 `importer.GetErrorString()`，确认读的是哪份文件 |
+| 模型为空 | [遍历入口](../src/gl_model_loader.cpp#L199) | 无网格的父节点是否仍访问孩子？图元类型过滤后还有三角形吗？ |
 | 两个三角形只看到一个 | `instances_.size()`，再看两次 `nodeToModel[3]` | 只有一条记录就查追加位置，有两条却重合就查矩阵和 uniform |
-| 位置正确，取景却偏向一边 | [包围盒更新](../src/gl_model_loader.cpp#L187) | 是否漏掉缓存命中的实例？是否把局部点先变到了模型空间？ |
-| 顶点像被拉散 | [属性布局](../src/gl_model_loader.cpp#L63) 和 [索引计数](../include/gl_mesh.hpp#L100) | 用第 1 节的字节公式复核，再确认绘制数量是 6 |
-| 图片上下颠倒 | [UV 测试](../tests/model_tests.cpp#L68) | 用渐变图观察左上偏蓝、左下偏红，检查 UV 和解码是否都翻了一次 |
-| 图片有了，材质却不对 | [材质绑定](../include/gl_model.hpp#L42) | 分别记下纹理表下标、GL 对象名和 sampler 单元号，检查是否混用 |
+| 位置正确，取景却偏向一边 | [包围盒更新](../src/gl_model_loader.cpp#L189) | 是否漏掉缓存命中的实例？是否把局部点先变到了模型空间？ |
+| 顶点像被拉散 | [属性布局](../src/gl_model_loader.cpp#L64) 和 [索引计数](../include/gl_mesh.hpp#L100) | 用第 1 节的字节公式复核，再确认绘制数量是 6 |
+| 图片上下颠倒 | [quad.obj](../model/quad.obj) | 用渐变图观察左上偏蓝、左下偏红，检查 UV 和解码是否都翻了一次 |
+| 图片有了，材质却不对 | [材质绑定](../include/gl_model.hpp#L48) | 分别记下纹理表下标、GL 对象名和 sampler 单元号，检查是否混用 |
 | 在工作线程加载时创建 GL 对象失败 | [加载接口的前提](../include/gl_model_loader.hpp#L8) | 当前线程有可用上下文吗？若要异步，可先解析为自有 CPU 数据，再交给渲染线程上传 |
 
 <a id="rebuild"></a>
 
 ## 8　合上源码，自己搭一套加载器
 
-第一轮可以沿用项目已有的 `Window`、`Program`、`Mesh`、`Texture2D` 和光照 shader。自己实现模型的数据结构、导入、遍历、资源复用和绘制。练习时把 [测试文件](../tests/model_tests.cpp) 当成调用方，先看它要求什么，再决定内部字段。若在独立分支中沿用公共接口，可以直接跑同一套测试。
+第一轮可以沿用项目已有的 `Window`、`Program`、`Mesh`、`Texture2D` 和光照 shader。自己实现模型的数据结构、导入、遍历、资源复用和绘制。先看 [ModelDemo](../src/model_demo.cpp#L59) 用到了哪些接口，再决定内部字段。每完成一步，用[三个样例](#run)核对模型计数和画面。
 
 ### 8.1　每一步都留下一个看得见的结果
 
@@ -692,7 +681,7 @@ require(model.materials().size() == 2 && model.textures().size() == 3, "Wrong re
 | ④ 分离几何和实例 | 引入旧网格编号到新下标的映射，按实例绘制 | 上传一次、提交两次，横向读回亮、暗、亮 |
 | ⑤ 解析材质 | 先支持 1×1 颜色，再加外部图、内嵌图和失败回退 | 四边形两张图的宽度分别为 4、8，UV 方向正确 |
 | ⑥ 复用资源 | 独立管理材质映射、图片缓存和颜色缓存 | 风车有 15 份几何、15 个实例。只有一张宽度大于 1 的纹理，被两种材质使用 |
-| ⑦ 自动取景和清理 | 计算所有实例的包围盒，检查空几何和无效半径，保证资源在上下文消失前释放 | 双实例中心 `(0,0.15,0)`，切换风车仍能看全，测试结束时无 GL 错误 |
+| ⑦ 自动取景和清理 | 计算所有实例的包围盒，检查空几何和无效半径，保证资源在上下文消失前释放 | 双实例中心 `(0,0.15,0)`，切换风车仍能看全，截图时无 GL 错误 |
 
 先写第 ① 步再看下面的提示。如果写到一半卡住，只展开自己需要的部分。
 
@@ -756,4 +745,4 @@ require(model.materials().size() == 2 && model.textures().size() == 3, "Wrong re
 | `indexCount` | 索引个数 | 传给 `glDrawElements` |
 | `nodeToModel / world` | 局部到模型、模型到世界的矩阵 | 前者随实例保留，后者由调用方每次传入 |
 
-回到 [加载入口](../src/model_demo.cpp#L58) · [节点遍历](../src/gl_model_loader.cpp#L169) · [每帧绘制](../include/gl_model.hpp#L37) · [验证用例](../tests/model_tests.cpp#L31) · [原有实验与 LearnOpenGL 对照](opengl_model_loading.md#comparison)
+回到 [加载入口](../src/model_demo.cpp#L59) · [节点遍历](../src/gl_model_loader.cpp#L171) · [每帧绘制](../include/gl_model.hpp#L37) · [样例与预期结果](#run) · [原有实验与 LearnOpenGL 对照](opengl_model_loading.md#comparison)

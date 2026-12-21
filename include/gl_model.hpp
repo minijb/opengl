@@ -1,7 +1,7 @@
 #pragma once
 
-#include "gl_lighting.hpp"
 #include "gl_mesh.hpp"
+#include "gl_program.hpp"
 #include "gl_texture.hpp"
 
 #include <cstddef>
@@ -12,7 +12,7 @@ namespace tutorial::gl {
 struct ModelMaterial {
     std::size_t diffuseIndex;   // 在 Model 的纹理表中查找资源
     std::size_t specularIndex;
-    TexturedMaterial settings;  // 着色器看到的是纹理单元号和高光指数
+    float shininess = 32.0f;
 };
 
 struct SubMesh {
@@ -35,13 +35,19 @@ public:
 
     // 调用方先 program.use()，设置 view、projection 和光源。
     void draw(const Program& program, const glm::mat4& world = glm::mat4(1.0f)) const {
+        // 所有实例共用这两个纹理单元，绘制每个实例时再绑定材质选中的纹理。
+        constexpr int diffuseUnit = 0;
+        constexpr int specularUnit = 1;
+        program.setInt("material.diffuse", diffuseUnit);
+        program.setInt("material.specular", specularUnit);
+
         for (const auto& instance : instances_) {
             const auto& part = meshes_[instance.meshIndex];
             const auto& material = materials_[part.materialIndex];
             program.setMat4("model", world * instance.nodeToModel);
-            setMaterial(program, material.settings);
-            textures_[material.diffuseIndex].bind(material.settings.diffuseUnit);
-            textures_[material.specularIndex].bind(material.settings.specularUnit);
+            program.setFloat("material.shininess", material.shininess);
+            textures_[material.diffuseIndex].bind(diffuseUnit);
+            textures_[material.specularIndex].bind(specularUnit);
             part.geometry.draw();
         }
     }
