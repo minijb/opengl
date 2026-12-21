@@ -6,6 +6,7 @@
 |---|---|
 | [CG_Lab 使用与原理 01 · 从顶点到像素](opengl_library_01.md) | [可运行三角形](examples/triangle.cpp) · 跟读 Window、GLObject、Program、Mesh 和 Transform，手算像素、对照实验与复习题 |
 | [CG_Lab 使用与原理 02 · 从模型文件到一次绘制](opengl_model_loading.md) | 跟读 [SubMesh 与 ModelMaterial](opengl_model_loading.md#submesh)，手算 [AABB 包围盒与自动居中](opengl_model_loading.md#aabb)，对照 LearnOpenGL 源码，复现贴图调色实验，比较加载方案 |
+| [跟读 Model 加载 · 从四个顶点到两个实例](opengl_model_walkthrough.md) | 从 Buffer、VAO 和纹理推导 Model 的四张表，手算父子变换，跟着六个断点读源码，再尝试单独给左实例换色和从头重写 |
 | [OpenGL 渲染优化与资源管理](opengl_rendering_optimizations.md) | 从 40 个立方体看 uniform 复用、程序绑定、光源与变换、资源生命周期和 CMake 增量同步 |
 | [多光源渲染：如何告诉 GPU 有几盏灯](opengl_multiple_lights.md) | 用 uniform 控制光源数量，对照 Godot、Unity URP 和 Three.js 的光源索引与着色器变体 |
 | [graphics_api_data_structures.md](graphics_api_data_structures.md) | 图形 API 常用数据结构调研报告(句柄、顶点布局、uniform/UBO、批处理、资源管理,含 8 个开源项目源码实例与优缺点分析) |
