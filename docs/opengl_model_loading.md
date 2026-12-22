@@ -25,7 +25,9 @@ $demo = ".\out\build\windows-msvc\Debug\ModelDemo.exe"
 & $demo
 ```
 
-每个窗口按 Esc 退出后再看下一个。A / D 水平旋转，W / S 调整俯仰，主键盘 + / − 拉近或拉远，R 恢复视角，按住空格显示线框。原有多光源实验仍由 `CG_Lab.exe` 启动。
+每个窗口按 Esc 退出后再看下一个。A / D 水平旋转，W / S 调整俯仰，主键盘 + / − 拉近或拉远，R 恢复视角，按住空格显示线框。原有的[多光源箱子实验](../place/main_6.multiple_lights.cpp)已存档。
+
+运行 `.\out\build\windows-msvc\Debug\CG_Lab.exe` 进入[风车岛场景](../src/main.cpp)。WASD 移动，鼠标转向，滚轮缩放，R 恢复视角，Esc 退出。按 1、2、3 分别开关平行光、提灯点光源和照向塔身的聚光灯。加上 `--snapshot` 可在当前目录保存首帧 `windmill.ppm`，同名文件会被覆盖。
 
 | 打开文件 | 观察什么 | 适合下断点的地方 |
 |---|---|---|
@@ -418,7 +420,7 @@ clip = projection × view × world × nodeToModel × localPosition
 
 ## 6　接到自己的场景
 
-在 [src/main.cpp](../src/main.cpp) 的多光源练习中可以这样尝试。保留现有视图、投影以及光源上传逻辑。以下是插入片段，完整独立入口见 [model_demo.cpp](../src/model_demo.cpp)。
+在[存档的多光源练习](../place/main_6.multiple_lights.cpp)中可以这样尝试。保留现有视图、投影以及光源上传逻辑。以下是插入片段，完整独立入口见 [model_demo.cpp](../src/model_demo.cpp)。
 
 ```cpp
 #include "gl_model_loader.hpp"

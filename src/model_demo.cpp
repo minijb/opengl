@@ -1,29 +1,17 @@
 #include "gl_lighting.hpp"
 #include "gl_model_loader.hpp"
+#include "snapshot.hpp"
 #include "window.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <fstream>
 #include <string_view>
 
 namespace t = tutorial::gl;
 
 namespace {
-// 从后缓冲读出这一帧。PPM 从顶行开始，OpenGL 的原点在左下角。
-void snapshot(int width, int height) {
-    std::vector<unsigned char> rgb(std::size_t(width) * height * 3);
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
-    std::ofstream file("model.ppm", std::ios::binary);
-    file << "P6\n" << width << ' ' << height << "\n255\n";
-    for (int y = height - 1; y >= 0; --y)
-        file.write(reinterpret_cast<const char*>(rgb.data() + y * width * 3), width * 3);
-    if (!file || glGetError() != GL_NO_ERROR) throw std::runtime_error("Snapshot failed");
-}
-
 struct Orbit {
     float yaw = 24, pitch = 16, distance = 2.65f;
 
@@ -100,7 +88,7 @@ int main(int argc, char** argv) try {
         program.setMat4("projection", glm::perspective(glm::radians(38.0f), float(w) / h, 0.01f, 20.0f));
         model.draw(program, world);
         if (capture) {
-            snapshot(w, h);
+            tutorial::saveSnapshot("model.ppm", w, h);
             break;
         }
         window.swapBuffers();

@@ -1,295 +1,261 @@
-// 第一盏聚光灯跟随摄像机，彩色立方体标记各个点光源的位置。
-#include <glad/glad.h>       // 必须在 GLFW 之前
-#include <GLFW/glfw3.h>
-
+// 黄昏的风车岛。1 / 2 / 3 分别切换天光、提灯和聚光灯，R 恢复视角。
+#include "gl_camera.hpp"
 #include "gl_cube.hpp"
-#include "gl_camera.hpp"     // Camera(FPS 相机类, RAII)
-#include "gl_lighting.hpp"   // SceneLights / TexturedMaterial + setMaterial / setLightArray
-#include "gl_mesh.hpp"       // Mesh(VAO+VBO+EBO 组合所有权)
-#include "gl_program.hpp"    // Program / Shader(GLObject CRTP 派生)
-#include "gl_texture.hpp"
+#include "gl_lighting.hpp"
+#include "gl_model_loader.hpp"
 #include "gl_transform.hpp"
+#include "snapshot.hpp"
 #include "window.hpp"
 
-#include <glm/glm.hpp>                      // 核心: vec/mat 类型
-#include <glm/gtc/matrix_transform.hpp>     // translate / scale / perspective / lookAt
+#include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <cstdio>
+#include <exception>
+#include <string_view>
 #include <vector>
 
-namespace t = tutorial::gl;   // 命名空间别名(仅本文件作用域)
+namespace t = tutorial::gl;
 
-// CMake 已把 shader/ 复制到 exe 同级目录
-#define SHADER(rel)   SHADER_DIR "/" rel
-#define TEXTURE(rel)  TEXTURE_DIR "/" rel
+namespace {
+// 保留 windmill.obj 的原始尺寸，岛底在 y = -0.45，门前的石阶沿 +Z 通向湖面。
+constexpr float waterLevel = -0.45f;
+const t::Camera startCamera{{4.45f, 3.02f, 8.9f}, {0, 1, 0}, -113.0f, -8.7f};
+t::Camera camera = startCamera;
+bool skyLight = true, lanterns = true, spotlight = true;
 
-// 数组容量与 1.cast_spot_light.fs 中的 MAX_*_LIGHTS 对应。
-constexpr std::size_t kMaxDirLights = 1;
-constexpr std::size_t kMaxPointLights = 20;
-constexpr std::size_t kMaxSpotLights = 2;
-
-// 数字键 1-4 切换第一盏点光源的颜色。
-constexpr float kPointDiffuse = 3.75f;
-const glm::vec3 kLightPresets[] = {
-    glm::vec3(1.0f, 1.0f, 1.0f),   // 1: 白
-    glm::vec3(1.0f, 0.09f, 0.04f), // 2: 红
-    glm::vec3(0.2f, 1.0f, 0.2f),   // 3: 绿
-    glm::vec3(0.2f, 0.4f, 1.0f),   // 4: 蓝
-};
-
-// 每组由一盏点光源和三个箱子组成。按前、中、后排列。
-struct LightGroup {
-    float x;
-    float z;
-    glm::vec3 color;
-};
-
-const LightGroup kGroups[] = {
-    {-3.0f,  3.0f, kLightPresets[1]},
-    { 3.0f,  3.0f, {0.05f, 0.38f, 1.0f}},
-    {-3.8f,  0.0f, {1.0f, 0.45f, 0.04f}},
-    { 3.8f,  0.0f, {0.04f, 0.83f, 0.53f}},
-    {-4.6f, -3.0f, {1.0f, 0.08f, 0.48f}},
-    { 4.6f, -3.0f, {0.48f, 0.12f, 1.0f}},
-};
-
-void setPointColor(t::PointLight& point, const glm::vec3& color)
-{
-    point.color.diffuse = color * kPointDiffuse;
-    point.color.specular = point.color.diffuse * 0.5f;
+void keyCallback(GLFWwindow*, int key, int, int action, int) {
+    if (action != GLFW_PRESS) return;
+    if (key == GLFW_KEY_1) skyLight = !skyLight;
+    if (key == GLFW_KEY_2) lanterns = !lanterns;
+    if (key == GLFW_KEY_3) spotlight = !spotlight;
+    if (key == GLFW_KEY_R) camera = startCamera;
 }
 
-void setupScene(std::vector<t::Transform>& cubes, t::SceneLights& scene)
-{
-    auto addStack = [&cubes](float x, float z, int height) {
-        for (int level = 0; level < height; ++level) {
-            t::Transform cube;
-            cube.position = glm::vec3(x, level + 0.5f, z);
-            cubes.push_back(cube);
+void mouseCallback(GLFWwindow*, double x, double y) {
+    static double lastX = x, lastY = y;
+    camera.processMouseMovement(float(x - lastX), float(lastY - y));
+    lastX = x;
+    lastY = y;
+}
+
+void moveCamera(const tutorial::Window& window, float dt) {
+    if (window.keyPressed(GLFW_KEY_W)) camera.processKeyboard(t::CameraMovement::Forward, dt);
+    if (window.keyPressed(GLFW_KEY_S)) camera.processKeyboard(t::CameraMovement::Backward, dt);
+    if (window.keyPressed(GLFW_KEY_A)) camera.processKeyboard(t::CameraMovement::Left, dt);
+    if (window.keyPressed(GLFW_KEY_D)) camera.processKeyboard(t::CameraMovement::Right, dt);
+    // 湖面着色器只处理水面以上的视角。
+    auto eye = camera.position();
+    eye.y = std::max(eye.y, waterLevel + 0.15f);
+    camera.setPosition(eye);
+}
+
+// 复用同一份立方体几何搭栈桥和灯座，灯罩中心也就是点光源的位置。
+struct Island {
+    t::SceneLights lights;
+    std::vector<t::Transform> timber;
+
+    void box(glm::vec3 center, glm::vec3 size) {
+        timber.push_back({center, {}, size});
+    }
+
+    void lantern(glm::vec3 p, float base) {
+        auto& lamp = lights.points.emplace_back();
+        lamp.position = p;
+        lamp.color.diffuse = {1.85f, 0.83f, 0.24f};
+        lamp.color.specular = {0.62f, 0.32f, 0.12f};
+        lamp.attenuation = {1.0f, 0.85f, 6.5f};
+
+        const float height = p.y - 0.12f - base;
+        box({p.x, base + 0.5f * height, p.z}, {0.09f, height, 0.09f});
+        box(p - glm::vec3(0, 0.12f, 0), {0.22f, 0.04f, 0.22f});
+        box(p + glm::vec3(0, 0.12f, 0), {0.23f, 0.04f, 0.23f});
+        box(p + glm::vec3(0, 0.16f, 0), {0.13f, 0.04f, 0.13f});
+    }
+
+    Island() {
+        auto& sun = lights.directional.emplace_back();
+        sun.direction = {-0.65f, -0.8f, 0.45f};
+        sun.color.diffuse = {0.32f, 0.46f, 0.76f};
+        sun.color.specular = {0.35f, 0.42f, 0.55f};
+
+        auto& key = lights.spots.emplace_back();
+        key.position = {-2.6f, 4.8f, 3.8f};
+        key.direction = glm::vec3(0, 2.35f, 0.6f) - key.position;
+        key.setConeDegrees(12.0f, 24.0f);
+        key.color.diffuse = {1.85f, 1.24f, 0.84f};
+        key.color.specular = {0.6f, 0.5f, 0.3f};
+
+        for (int i = 0; i < 11; ++i)
+            box({0, 0.01f, 2.04f + i * 0.20f}, {1.22f, 0.09f, 0.187f});
+        for (float x : {-0.49f, 0.49f}) {
+            box({x, -0.085f, 3.04f}, {0.12f, 0.12f, 2.16f});
+            lantern({x, 0.63f, 2.20f}, waterLevel);
+            lantern({x, 0.52f, 3.88f}, waterLevel);
         }
-    };
+        lantern({-0.59f, 0.77f, 1.15f}, 0.05f);
+        lantern({ 1.27f, 0.65f, 0.60f}, 0.05f);
 
-    // 两侧各 9 个箱子，外侧叠高，灯放在内侧偏前的位置。
-    for (const auto& group : kGroups) {
-        const float outward = group.x < 0.0f ? -1.0f : 1.0f;
-        addStack(group.x, group.z, 1);
-        addStack(group.x + outward, group.z, 2);
-
-        auto& point = scene.points.emplace_back();
-        point.position = glm::vec3(group.x - outward * 1.18f, 0.92f, group.z + 1.25f);
-        setPointColor(point, group.color);
-        point.attenuation = {1.0f, 0.28f, 0.82f};
+        // 湖上的河灯。底座恰好贴住水面。
+        for (glm::vec2 p : {glm::vec2{-3.6f, 1.3f}, {-2.0f, 3.25f}, {2.8f, 1.5f},
+                            {3.6f, -1.7f}, {4.55f, 0.7f}, {-4.7f, -1.65f}}) {
+            box({p.x, waterLevel + 0.04f, p.y}, {0.34f, 0.08f, 0.34f});
+            lantern({p.x, waterLevel + 0.23f, p.y}, waterLevel + 0.08f);
+        }
     }
+};
 
-    // 中央 3 个箱子接收手电筒光，后墙 19 个箱子接收固定聚光。
-    for (int x = -1; x <= 1; ++x)
-        addStack(static_cast<float>(x), 0.0f, 1);
-    for (int x = -4; x <= 4; ++x)
-        addStack(static_cast<float>(x), -5.5f, x == 0 ? 3 : 2);
-
-    auto& sun = scene.directional.emplace_back();
-    sun.direction = glm::vec3(-0.22f, -1.0f, -0.75f);
-    sun.color.diffuse = glm::vec3(0.38f);
-    sun.color.specular = glm::vec3(0.12f);
-
-    scene.spots.resize(2);
-    auto& flashlight = scene.spots[0];
-    flashlight.setConeDegrees(4.0f, 7.5f);
-    flashlight.attenuation = {1.0f, 0.015f, 0.003f};
-    flashlight.color.diffuse = glm::vec3(1.9f);
-    flashlight.color.specular = glm::vec3(0.8f);
-
-    auto& wallLight = scene.spots[1];
-    wallLight.position = glm::vec3(0.0f, 3.6f, -1.0f);
-    wallLight.direction = glm::vec3(0.0f, 1.3f, -5.0f) - wallLight.position;
-    wallLight.setConeDegrees(11.0f, 19.0f);
-    wallLight.color.diffuse = glm::vec3(3.2f, 2.4f, 1.25f);
-    wallLight.color.specular = glm::vec3(0.5f);
-}
-
-// 从前上方俯视中央箱子，初始视野覆盖两侧的点光源。
-t::Camera camera{{0.0f, 7.8f, 11.45f}, {0.0f, 1.0f, 0.0f}, -90.0f, -31.1f};
-
-bool  firstMouse = true;                 // 鼠标回调跨帧记忆, 留在类外
-float lastX = 400.0f, lastY = 300.0f;
-
-float deltaTime = 0.0f;
-float lastFrame = 0.0f;
-
-void processInput(GLFWwindow* window, t::SceneLights& scene)
-{
-    if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
-        glfwSetWindowShouldClose(window, true);
-
-    if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
-        camera.processKeyboard(t::CameraMovement::Forward, deltaTime);
-    if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
-        camera.processKeyboard(t::CameraMovement::Backward, deltaTime);
-    if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS)
-        camera.processKeyboard(t::CameraMovement::Left, deltaTime);
-    if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
-        camera.processKeyboard(t::CameraMovement::Right, deltaTime);
-
-    if (scene.points.empty()) return;
-    for (int key = GLFW_KEY_1; key <= GLFW_KEY_4; ++key) {
-        if (glfwGetKey(window, key) == GLFW_PRESS)
-            setPointColor(scene.points[0], kLightPresets[key - GLFW_KEY_1]);
+// 复用后缓冲绘制倒影。仅当窗口尺寸变化时重新分配纹理。
+void copyReflection(t::Texture2D& target, int w, int h) {
+    if (target.width() != w || target.height() != h) {
+        t::Texture2D::Options options;
+        options.wrapS = options.wrapT = GL_CLAMP_TO_EDGE;
+        options.minFilter = GL_LINEAR;
+        const std::vector<unsigned char> blank(std::size_t(w) * h * 4);
+        target = t::Texture2D{blank.data(), w, h, GL_RGBA, options};
     }
+    target.bind(2);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
 }
+} // namespace
 
-void mouseCallback(GLFWwindow* /*window*/, double xposIn, double yposIn)
-{
-    const float xpos = static_cast<float>(xposIn);
-    const float ypos = static_cast<float>(yposIn);
-
-    if (firstMouse) {
-        lastX = xpos;
-        lastY = ypos;
-        firstMouse = false;
-    }
-
-    float xoffset = xpos - lastX;
-    float yoffset = lastY - ypos;
-    lastX = xpos;
-    lastY = ypos;
-
-    // 灵敏度缩放 + pitch 钳制 + 基向量重算, 都交给相机类内部处理
-    camera.processMouseMovement(xoffset, yoffset);
-}
-
-void scrollCallback(GLFWwindow* /*window*/, double /*xoffset*/, double yoffset)
-{
-    camera.processMouseScroll(static_cast<float>(yoffset));
-}
-
-int main()
-{
-    // 逆序析构保证 GL 资源先释放, 再销毁窗口和 GLFW。提前返回也遵守此顺序。
+int main(int argc, char** argv) try {
+    const bool capture = argc > 1 && std::string_view(argv[1]) == "--snapshot";
     tutorial::GlfwContext context;
-    if (!context) return -1;
-    tutorial::Window window{"Multiple Lights", 800, 600};
-    if (!window) return -1;
-
-    // ---- 1.5 鼠标输入接线 ----
-    glfwSetInputMode(window.get(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-    glfwSetCursorPosCallback(window.get(), mouseCallback);
-    glfwSetScrollCallback(window.get(), scrollCallback);
-
-    // ---- 3+4. 两个着色器程序(物体光照 + 灯泡) ----
-    const auto lightingProgram = t::Program::fromFiles(
-        SHADER("0.test_min/1.cast_spot_light.vs"),
-        SHADER("0.test_min/1.cast_spot_light.fs"));
-    const auto lightCubeProgram = t::Program::fromFiles(
-        SHADER("2.lighting/3.2.materials_exercise1/3.2.light_cube.vs"),
-        SHADER("2.lighting/3.2.materials_exercise1/3.2.light_cube.fs"));
-    if (!lightingProgram || !lightCubeProgram) {
-        std::fprintf(stderr, "Failed to create shader program\n");
-        return -1;
+    if (!context) return 1;
+    glfwWindowHint(GLFW_SAMPLES, 4);
+    tutorial::Window window{"Windmill Cove | WASD / Mouse | 1 Sky  2 Lanterns  3 Spot | R Reset | Esc",
+                            1280, 800, capture};
+    if (!window) return 1;
+    if (!capture) {
+        glfwSetInputMode(window.get(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+        glfwSetCursorPosCallback(window.get(), mouseCallback);
+        glfwSetScrollCallback(window.get(), [](GLFWwindow*, double, double y) {
+            camera.processMouseScroll(float(y));
+        });
+        glfwSetKeyCallback(window.get(), keyCallback);
     }
 
-    // ---- 5. Mesh: 同一份几何, 两种属性布局 ----
-    // 被照亮的立方体: 位置 + 法线 + UV(8 float/顶点)
-    const t::Mesh litCube{t::cubeVertices, sizeof(t::cubeVertices), {
+    const auto lighting = t::Program::fromFiles(SHADER_DIR "/0.test_min/1.cast_spot_light.vs",
+                                                SHADER_DIR "/0.test_min/1.cast_spot_light.fs");
+    const auto lake = t::Program::fromFiles(SHADER_DIR "/3.model_loading/windmill/lake.vs",
+                                            SHADER_DIR "/3.model_loading/windmill/lake.fs");
+    const auto lamp = t::Program::fromFiles(SHADER_DIR "/3.model_loading/windmill/lamp.vs",
+                                            SHADER_DIR "/3.model_loading/windmill/lamp.fs");
+    if (!lighting || !lake || !lamp) return 1;
+
+    // 载入一次就能反复绘制。Model 持有所有子网格、节点变换和材质纹理。
+    const auto windmill = t::ModelLoader::load(MODEL_DIR "/windmill/windmill.obj");
+    const Island island;
+    const t::Mesh cube{t::cubeVertices, sizeof(t::cubeVertices), {
         {0, 3, 8 * sizeof(float), 0},
         {1, 3, 8 * sizeof(float), 3 * sizeof(float)},
         {2, 2, 8 * sizeof(float), 6 * sizeof(float)},
     }};
-    // 灯泡立方体: 只要位置(3 float/顶点), 用同一份数据 + 同一个 stride
-    const t::Mesh lightCube{t::cubeVertices, sizeof(t::cubeVertices), {
-        {0, 3, 8 * sizeof(float), 0},
-    }};
-    t::Transform lamp;
-    lamp.scale = glm::vec3(0.16f);
+    constexpr float corners[] = {-1,-1, 1,-1, -1,1, 1,1};
+    const t::Mesh quad{corners, sizeof(corners), {{0, 2, 2 * sizeof(float), 0}}};
+    const unsigned char oak[] = {142, 86, 58, 255}, matte[] = {21, 18, 15, 255};
+    const t::Texture2D wood{oak, 1, 1, GL_RGBA}, finish{matte, 1, 1, GL_RGBA};
+    t::Texture2D reflection{t::NoCreate};
 
-    const auto container2     = t::Texture2D::fromFile(TEXTURE("2.lighting/container2.png"));
-    const auto container2spec = t::Texture2D::fromFile(TEXTURE("2.lighting/container2_specular.png"));
-    if (!container2 || !container2spec) {
-        std::fprintf(stderr, "Failed to load textures\n");
-        return -1;
-    }
-
-    std::vector<t::Transform> cubes;
-    t::SceneLights scene;
-    setupScene(cubes, scene);
-
-    // 用压扁的立方体做中性灰地面，便于观察光斑和距离衰减。
-    t::Transform floor;
-    floor.position = glm::vec3(0.0f, -0.1f, -0.5f);
-    floor.scale = glm::vec3(14.0f, 0.2f, 13.0f);
-    const unsigned char gray[] = {94, 94, 94, 255};
-    const unsigned char black[] = {0, 0, 0, 255};
-    const t::Texture2D floorDiffuse{gray, 1, 1, GL_RGBA};
-    const t::Texture2D floorSpecular{black, 1, 1, GL_RGBA};
-
-    const t::TexturedMaterial material{0, 1, 64.0f};
-    lightingProgram.use();
-    t::setMaterial(lightingProgram, material);  // uniform 保留在程序中, 只需设置一次
-    lightingProgram.setVec3("globalAmbient", glm::vec3(0.1f));
+    // 光源位置和颜色固定，只上传一次。容量与 1.cast_spot_light.fs 一致。
+    lighting.use();
+    lighting.setVec3("globalAmbient", {0.28f, 0.32f, 0.48f});
+    const auto& lights = island.lights;
+    const auto dirs = t::setLightArray(lighting, "dirLights", "dirLightCount", lights.directional, 1);
+    const auto points = t::setLightArray(lighting, "pointLights", "pointLightCount", lights.points, 20);
+    const auto spots = t::setLightArray(lighting, "spotLights", "spotLightCount", lights.spots, 2);
+    const auto mirror = glm::scale(glm::translate(glm::mat4(1), {0, 2 * waterLevel, 0}), {1, -1, 1});
 
     glEnable(GL_DEPTH_TEST);
-    lastFrame = static_cast<float>(glfwGetTime());
-
-    // ---- 8. 渲染循环 ----
-    while (!window.shouldClose()) {
-        const float currentFrame = static_cast<float>(glfwGetTime());
-        deltaTime = currentFrame - lastFrame;
-        lastFrame = currentFrame;
-
-        processInput(window.get(), scene);
-
-        glClearColor(0.035f, 0.045f, 0.07f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-        const auto [fbWidth, fbHeight] = window.framebufferSize();
-        glm::mat4 projection = glm::perspective(
-            glm::radians(camera.fov()),
-            fbHeight ? (float)fbWidth / (float)fbHeight : 1.0f,
-            0.1f, 100.0f);
-        glm::mat4 view = camera.viewMatrix();
-
-        // ---- 8.0 手电筒跟随摄像机 ----
-        if (!scene.spots.empty()) {
-            scene.spots[0].position = camera.position();
-            scene.spots[0].direction = camera.front();
-        }
-
-        // ---- 8.1 画被照亮的立方体 ----
-        lightingProgram.use();
-        lightingProgram.setVec3("viewPos", camera.position());   // 镜面高光用的视线起点
-        lightingProgram.setMat4("projection", projection);
-        lightingProgram.setMat4("view", view);
-        // 所有箱子共享同一组光源，每帧在绘制前上传一次。
-        t::setLightArray(lightingProgram, "dirLights", "dirLightCount", scene.directional, kMaxDirLights);
-        const auto pointCount = t::setLightArray(
-            lightingProgram, "pointLights", "pointLightCount", scene.points, kMaxPointLights);
-        t::setLightArray(lightingProgram, "spotLights", "spotLightCount", scene.spots, kMaxSpotLights);
-
-        floorDiffuse.bind(material.diffuseUnit);
-        floorSpecular.bind(material.specularUnit);
-        lightingProgram.setMat4("model", floor.modelMatrix());
-        litCube.draw();
-
-        container2.bind(material.diffuseUnit);
-        container2spec.bind(material.specularUnit);
-        for (const auto& cube : cubes) {
-            lightingProgram.setMat4("model", cube.modelMatrix());
-            litCube.draw();
-        }
-
-        // ---- 8.2 复用同一个灯泡模型，逐个标记点光源的位置 ----
-        lightCubeProgram.use();
-        lightCubeProgram.setMat4("projection", projection);
-        lightCubeProgram.setMat4("view", view);
-        for (std::size_t i = 0; i < pointCount; ++i) {
-            lamp.position = scene.points[i].position;
-            lightCubeProgram.setVec3("lightColor", scene.points[i].color.diffuse / kPointDiffuse);
-            lightCubeProgram.setMat4("model", lamp.modelMatrix());
-            lightCube.draw();
-        }
-
-        window.swapBuffers();
+    glClearColor(0, 0, 0, 0);
+    double previous = glfwGetTime();
+    while (!window.shouldClose() && !window.keyPressed(GLFW_KEY_ESCAPE)) {
         window.pollEvents();
-    }
+        const auto [w, h] = window.framebufferSize();
+        if (w <= 0 || h <= 0) {
+            glfwWaitEvents();
+            continue;
+        }
+        const double now = glfwGetTime();
+        moveCamera(window, std::min(float(now - previous), 0.1f));
+        previous = now;
 
+        const auto projection = glm::perspective(glm::radians(camera.fov()), float(w) / h, 0.05f, 150.0f);
+        const auto view = camera.viewMatrix();
+        const auto eye = camera.position();
+        lighting.use();
+        lighting.setInt("dirLightCount", skyLight ? int(dirs) : 0);
+        lighting.setInt("pointLightCount", lanterns ? int(points) : 0);
+        lighting.setInt("spotLightCount", spotlight ? int(spots) : 0);
+        lighting.setMat4("projection", projection);
+
+        // 两次绘制共用几何和光源，只改变观察矩阵和计算高光所用的眼睛位置。
+        auto drawIsland = [&](const glm::mat4& sceneView, glm::vec3 sceneEye) {
+            lighting.use();
+            lighting.setMat4("view", sceneView);
+            lighting.setVec3("viewPos", sceneEye);
+            windmill.draw(lighting);
+
+            // Model::draw 会绑定模型自己的材质，切到栈桥时需要重新绑定。
+            t::setMaterial(lighting, t::TexturedMaterial{0, 1, 24.0f});
+            wood.bind(0);
+            finish.bind(1);
+            for (const auto& piece : island.timber) {
+                lighting.setMat4("model", piece.modelMatrix());
+                cube.draw();
+            }
+
+            lamp.use();
+            lamp.setMat4("projection", projection);
+            lamp.setMat4("view", sceneView);
+            lamp.setInt("enabled", lanterns);
+            lamp.setInt("halo", false);
+            for (const auto& light : island.lights.points) {
+                lamp.setVec3("center", light.position);
+                cube.draw();
+            }
+            if (!lanterns) return;
+            // 光晕只叠加颜色，不覆盖深度或倒影纹理的透明度。
+            glDepthMask(GL_FALSE);
+            glEnable(GL_BLEND);
+            glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+            lamp.setInt("halo", true);
+            for (const auto& light : island.lights.points) {
+                lamp.setVec3("center", light.position);
+                quad.draw(GL_TRIANGLE_STRIP);
+            }
+            glDisable(GL_BLEND);
+            glDepthMask(GL_TRUE);
+        };
+
+        // 1. 关于 y = waterLevel 镜像相机，保存透明背景上的倒影。
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        drawIsland(view * mirror, glm::vec3(mirror * glm::vec4(eye, 1)));
+        copyReflection(reflection, w, h);
+
+        // 2. 全屏绘制远山、天空和带波纹的湖面。
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glDisable(GL_DEPTH_TEST);
+        lake.use();
+        lake.setMat4("invViewProjection", glm::inverse(projection * glm::mat4(glm::mat3(view))));
+        lake.setVec3("eye", eye);
+        lake.setFloat("waterLevel", waterLevel);
+        lake.setFloat("time", capture ? 0.0f : float(now));
+        lake.setInt("reflection", 2);
+        quad.draw(GL_TRIANGLE_STRIP);
+
+        // 3. 恢复正常视角，绘制水上的实体。
+        glEnable(GL_DEPTH_TEST);
+        drawIsland(view, eye);
+        if (capture) {
+            tutorial::saveSnapshot("windmill.ppm", w, h);
+            break;
+        }
+        window.swapBuffers();
+    }
     return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "CG_Lab: %s\n", e.what());
+    return 1;
 }
