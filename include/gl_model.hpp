@@ -34,14 +34,17 @@ public:
     Model& operator=(Model&&) noexcept = default;
 
     // 调用方先 program.use()，设置 view、projection 和光源。
-    void draw(const Program& program, const glm::mat4& world = glm::mat4(1.0f)) const {
+    void draw(const Program& program, const glm::mat4& world = glm::mat4(1.0f),
+              bool reverseOrder = false) const {
         // 所有实例共用这两个纹理单元，绘制每个实例时再绑定材质选中的纹理。
         constexpr int diffuseUnit = 0;
         constexpr int specularUnit = 1;
         program.setInt("material.diffuse", diffuseUnit);
         program.setInt("material.specular", specularUnit);
 
-        for (const auto& instance : instances_) {
+        // 只改变提交次序，保留每个子网格内部的三角形和材质。
+        for (std::size_t i = 0; i < instances_.size(); ++i) {
+            const auto& instance = instances_[reverseOrder ? instances_.size() - 1 - i : i];
             const auto& part = meshes_[instance.meshIndex];
             const auto& material = materials_[part.materialIndex];
             program.setMat4("model", world * instance.nodeToModel);

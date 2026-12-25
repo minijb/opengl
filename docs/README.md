@@ -4,6 +4,10 @@
 
 | 文档 | 内容 |
 |---|---|
+| [LearnOpenGL 4.5 · 帧缓冲](opengl_framebuffers.md) | 从默认帧缓冲到 FBO，查看倒影纹理、摘下深度附件、对彩窗和风车一起做后处理 |
+| [LearnOpenGL 4.4 · 面剔除](opengl_face_culling.md) | 用风车模型观察正反面、顶点绕序、线框和镜像变换 |
+| [LearnOpenGL 4.3 · 混合](opengl_blending.md) | 风车岛的两扇彩窗，分四组实验观察 discard、Alpha 混合、绘制顺序与深度写入 |
+| [LearnOpenGL 4.2 · 模板测试](opengl_stencil_testing.md) | 用风车岛对照模板写入、黑白掩码和轮廓描边，区分比较掩码与写掩码 |
 | [CG_Lab 使用与原理 01 · 从顶点到像素](opengl_library_01.md) | [可运行三角形](examples/triangle.cpp) · 跟读 Window、GLObject、Program、Mesh 和 Transform，手算像素、对照实验与复习题 |
 | [CG_Lab 使用与原理 02 · 从模型文件到一次绘制](opengl_model_loading.md) | 跟读 [SubMesh 与 ModelMaterial](opengl_model_loading.md#submesh)，手算 [AABB 包围盒与自动居中](opengl_model_loading.md#aabb)，对照 LearnOpenGL 源码，复现贴图调色实验，比较加载方案 |
 | [跟读 Model 加载 · 从四个顶点到两个实例](opengl_model_walkthrough.md) | 从 Buffer、VAO 和纹理推导 Model 的四张表，手算父子变换，跟着六个断点读源码，再尝试单独给左实例换色和从头重写 |

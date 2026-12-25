@@ -1,6 +1,7 @@
-// 黄昏的风车岛。1 / 2 / 3 分别切换天光、提灯和聚光灯，R 恢复视角。
+// LearnOpenGL 帧缓冲。左侧直接绘制，右侧显示离屏纹理。G 切换彩窗。
 #include "gl_camera.hpp"
 #include "gl_cube.hpp"
+#include "gl_framebuffer.hpp"
 #include "gl_lighting.hpp"
 #include "gl_model_loader.hpp"
 #include "gl_transform.hpp"
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -20,16 +22,38 @@ namespace t = tutorial::gl;
 namespace {
 // 保留 windmill.obj 的原始尺寸，岛底在 y = -0.45，门前的石阶沿 +Z 通向湖面。
 constexpr float waterLevel = -0.45f;
+constexpr float nearPlane = 0.05f, farPlane = 150.0f;
 const t::Camera startCamera{{4.45f, 3.02f, 8.9f}, {0, 1, 0}, -113.0f, -8.7f};
 t::Camera camera = startCamera;
 bool skyLight = true, lanterns = true, spotlight = true;
+enum class Experiment { Copy, Gray, Edges, NoDepth, Reflection };
+Experiment experiment = Experiment::Gray;
+bool showGlass = false;
 
-void keyCallback(GLFWwindow*, int key, int, int action, int) {
+void updateTitle(GLFWwindow* window) {
+    std::string title = "左：直接绘制    右：";
+    switch (experiment) {
+        case Experiment::Copy: title += "F1 离屏原图"; break;
+        case Experiment::Gray: title += "F2 灰度"; break;
+        case Experiment::Edges: title += "F3 Sobel 边缘"; break;
+        case Experiment::NoDepth: title += "F4 无深度附件"; break;
+        case Experiment::Reflection: title += "F5 倒影纹理"; break;
+    }
+    title += showGlass ? "    G 隐藏彩窗" : "    G 显示彩窗";
+    title += "    空格 切换    WASD 移动    R 复位    Esc 退出";
+    glfwSetWindowTitle(window, title.c_str());
+}
+
+void keyCallback(GLFWwindow* window, int key, int, int action, int) {
     if (action != GLFW_PRESS) return;
+    if (key == GLFW_KEY_SPACE) experiment = static_cast<Experiment>((int(experiment) + 1) % 5);
+    if (key >= GLFW_KEY_F1 && key <= GLFW_KEY_F5) experiment = static_cast<Experiment>(key - GLFW_KEY_F1);
+    if (key == GLFW_KEY_G) showGlass = !showGlass;
     if (key == GLFW_KEY_1) skyLight = !skyLight;
     if (key == GLFW_KEY_2) lanterns = !lanterns;
     if (key == GLFW_KEY_3) spotlight = !spotlight;
     if (key == GLFW_KEY_R) camera = startCamera;
+    updateTitle(window);
 }
 
 void mouseCallback(GLFWwindow*, double x, double y) {
@@ -105,29 +129,28 @@ struct Island {
     }
 };
 
-// 复用后缓冲绘制倒影。仅当窗口尺寸变化时重新分配纹理。
-void copyReflection(t::Texture2D& target, int w, int h) {
-    if (target.width() != w || target.height() != h) {
-        t::Texture2D::Options options;
-        options.wrapS = options.wrapT = GL_CLAMP_TO_EDGE;
-        options.minFilter = GL_LINEAR;
-        const std::vector<unsigned char> blank(std::size_t(w) * h * 4);
-        target = t::Texture2D{blank.data(), w, h, GL_RGBA, options};
-    }
-    target.bind(2);
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
-}
 } // namespace
 
 int main(int argc, char** argv) try {
-    const bool capture = argc > 1 && std::string_view(argv[1]) == "--snapshot";
+    bool capture = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--snapshot") capture = true;
+        if (arg == "--copy") experiment = Experiment::Copy;
+        if (arg == "--edges") experiment = Experiment::Edges;
+        if (arg == "--no-depth") experiment = Experiment::NoDepth;
+        if (arg == "--reflection") experiment = Experiment::Reflection;
+        if (arg == "--glass") showGlass = true;
+    }
     tutorial::GlfwContext context;
     if (!context) return 1;
-    glfwWindowHint(GLFW_SAMPLES, 4);
-    tutorial::Window window{"Windmill Cove | WASD / Mouse | 1 Sky  2 Lanterns  3 Spot | R Reset | Esc",
-                            1280, 800, capture};
+    // 默认帧缓冲与离屏纹理都使用单采样，便于比较 F1 的两条路径。
+    glfwWindowHint(GLFW_SAMPLES, 0);
+    glfwWindowHint(GLFW_DEPTH_BITS, 24);
+    tutorial::Window window{"Windmill Framebuffers", 1440, 680, capture};
     if (!window) return 1;
     if (!capture) {
+        updateTitle(window.get());
         glfwSetInputMode(window.get(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
         glfwSetCursorPosCallback(window.get(), mouseCallback);
         glfwSetScrollCallback(window.get(), [](GLFWwindow*, double, double y) {
@@ -142,7 +165,13 @@ int main(int argc, char** argv) try {
                                             SHADER_DIR "/3.model_loading/windmill/lake.fs");
     const auto lamp = t::Program::fromFiles(SHADER_DIR "/3.model_loading/windmill/lamp.vs",
                                             SHADER_DIR "/3.model_loading/windmill/lamp.fs");
-    if (!lighting || !lake || !lamp) return 1;
+    const auto screen = t::Program::fromFiles(
+        SHADER_DIR "/4.advanced_opengl/5.1.framebuffers/5.1.framebuffers_screen.vs",
+        SHADER_DIR "/4.advanced_opengl/5.1.framebuffers/windmill_screen.fs");
+    const auto glass = t::Program::fromFiles(
+        SHADER_DIR "/4.advanced_opengl/3.2.blending_sort/3.2.blending.vs",
+        SHADER_DIR "/4.advanced_opengl/3.2.blending_sort/windmill.fs");
+    if (!lighting || !lake || !lamp || !screen || !glass) return 1;
 
     // 载入一次就能反复绘制。Model 持有所有子网格、节点变换和材质纹理。
     const auto windmill = t::ModelLoader::load(MODEL_DIR "/windmill/windmill.obj");
@@ -152,11 +181,20 @@ int main(int argc, char** argv) try {
         {1, 3, 8 * sizeof(float), 3 * sizeof(float)},
         {2, 2, 8 * sizeof(float), 6 * sizeof(float)},
     }};
-    constexpr float corners[] = {-1,-1, 1,-1, -1,1, 1,1};
-    const t::Mesh quad{corners, sizeof(corners), {{0, 2, 2 * sizeof(float), 0}}};
+    // 全屏矩形（位置 + UV）。彩窗也复用它，位置缺少的 z 分量默认为 0。
+    constexpr float corners[] = {
+        -1,-1, 0,0,   1,-1, 1,0,
+        -1, 1, 0,1,   1, 1, 1,1,
+    };
+    const t::Mesh quad{corners, sizeof(corners), {
+        {0, 2, 4 * sizeof(float), 0}, {1, 2, 4 * sizeof(float), 2 * sizeof(float)},
+    }};
     const unsigned char oak[] = {142, 86, 58, 255}, matte[] = {21, 18, 15, 255};
     const t::Texture2D wood{oak, 1, 1, GL_RGBA}, finish{matte, 1, 1, GL_RGBA};
-    t::Texture2D reflection{t::NoCreate};
+    t::Framebuffer reflection, scene;
+    const auto pane = glm::translate(glm::mat4(1), {1.55f, 1.92f, 2.95f})
+                    * glm::rotate(glm::mat4(1), glm::radians(26.5f), {0, 1, 0})
+                    * glm::scale(glm::mat4(1), {1, 1.3f, 1});
 
     // 光源位置和颜色固定，只上传一次。容量与 1.cast_spot_light.fs 一致。
     lighting.use();
@@ -167,13 +205,15 @@ int main(int argc, char** argv) try {
     const auto spots = t::setLightArray(lighting, "spotLights", "spotLightCount", lights.spots, 2);
     const auto mirror = glm::scale(glm::translate(glm::mat4(1), {0, 2 * waterLevel, 0}), {1, -1, 1});
 
-    glEnable(GL_DEPTH_TEST);
+    glClearDepth(1.0);
+    glDepthFunc(GL_LESS); // 只有比深度缓冲中记录的值更小的片段才通过
     glClearColor(0, 0, 0, 0);
     double previous = glfwGetTime();
     while (!window.shouldClose() && !window.keyPressed(GLFW_KEY_ESCAPE)) {
         window.pollEvents();
         const auto [w, h] = window.framebufferSize();
-        if (w <= 0 || h <= 0) {
+        const int half = w / 2;
+        if (half <= 0 || h <= 0) {
             glfwWaitEvents();
             continue;
         }
@@ -181,7 +221,7 @@ int main(int argc, char** argv) try {
         moveCamera(window, std::min(float(now - previous), 0.1f));
         previous = now;
 
-        const auto projection = glm::perspective(glm::radians(camera.fov()), float(w) / h, 0.05f, 150.0f);
+        const auto projection = glm::perspective(glm::radians(camera.fov()), float(half) / h, nearPlane, farPlane);
         const auto view = camera.viewMatrix();
         const auto eye = camera.position();
         lighting.use();
@@ -190,13 +230,11 @@ int main(int argc, char** argv) try {
         lighting.setInt("spotLightCount", spotlight ? int(spots) : 0);
         lighting.setMat4("projection", projection);
 
-        // 两次绘制共用几何和光源，只改变观察矩阵和计算高光所用的眼睛位置。
         auto drawIsland = [&](const glm::mat4& sceneView, glm::vec3 sceneEye) {
             lighting.use();
             lighting.setMat4("view", sceneView);
             lighting.setVec3("viewPos", sceneEye);
             windmill.draw(lighting);
-
             // Model::draw 会绑定模型自己的材质，切到栈桥时需要重新绑定。
             t::setMaterial(lighting, t::TexturedMaterial{0, 1, 24.0f});
             wood.bind(0);
@@ -229,27 +267,70 @@ int main(int argc, char** argv) try {
             glDepthMask(GL_TRUE);
         };
 
-        // 1. 关于 y = waterLevel 镜像相机，保存透明背景上的倒影。
+        // ① 镜像相机直接画入倒影 FBO，取代上一课从后缓冲复制纹理的方式。
+        reflection.bindForDrawing(half, h);
+        glEnable(GL_DEPTH_TEST);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         drawIsland(view * mirror, glm::vec3(mirror * glm::vec4(eye, 1)));
-        copyReflection(reflection, w, h);
 
-        // 2. 全屏绘制远山、天空和带波纹的湖面。
-        glClear(GL_DEPTH_BUFFER_BIT);
+        // 两条绘制路径共用这个函数，区别在于调用之前绑定了哪个帧缓冲。
+        auto drawScene = [&] {
+            glDisable(GL_DEPTH_TEST);
+            lake.use();
+            lake.setMat4("invViewProjection", glm::inverse(projection * glm::mat4(glm::mat3(view))));
+            lake.setVec3("eye", eye);
+            lake.setFloat("waterLevel", waterLevel);
+            lake.setFloat("time", capture ? 0.0f : float(now));
+            lake.setInt("reflection", 2);
+            reflection.bindColor(2);
+            quad.draw(GL_TRIANGLE_STRIP);
+
+            glEnable(GL_DEPTH_TEST);
+            drawIsland(view, eye);
+            if (!showGlass) return;
+
+            // G：不切换 FBO，直接在同一份场景颜色和深度上混合彩窗。
+            glass.use();
+            glass.setMat4("projection", projection);
+            glass.setMat4("view", view);
+            glass.setMat4("model", pane);
+            glass.setVec3("tint", {0.03f, 0.81f, 0.96f});
+            glass.setFloat("opacity", 0.5f);
+            glass.setInt("cutout", true);
+            glDepthMask(GL_FALSE);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            quad.draw(GL_TRIANGLE_STRIP);
+            glDisable(GL_BLEND);
+            glDepthMask(GL_TRUE);
+        };
+
+        // ② 离屏绘制。F4 仍开启深度测试，只摘掉深度/模板附件。
+        if (experiment != Experiment::Reflection) {
+            scene.bindForDrawing(half, h, experiment != Experiment::NoDepth);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            drawScene();
+        }
+
+        // ③ 切回窗口。glClear 不受视口限制，左右两侧一起清除一次。
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, half, h);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        drawScene();
+
+        // ④ 右侧只画一个矩形，读取前面生成的颜色纹理。
+        glViewport(w - half, 0, half, h);
         glDisable(GL_DEPTH_TEST);
-        lake.use();
-        lake.setMat4("invViewProjection", glm::inverse(projection * glm::mat4(glm::mat3(view))));
-        lake.setVec3("eye", eye);
-        lake.setFloat("waterLevel", waterLevel);
-        lake.setFloat("time", capture ? 0.0f : float(now));
-        lake.setInt("reflection", 2);
+        screen.use();
+        screen.setInt("screenTexture", 0);
+        screen.setInt("effect", experiment == Experiment::Gray ? 1 :
+                                experiment == Experiment::Edges ? 2 : 0);
+        if (experiment == Experiment::Reflection) reflection.bindColor(0);
+        else scene.bindColor(0);
         quad.draw(GL_TRIANGLE_STRIP);
 
-        // 3. 恢复正常视角，绘制水上的实体。
-        glEnable(GL_DEPTH_TEST);
-        drawIsland(view, eye);
         if (capture) {
-            tutorial::saveSnapshot("windmill.ppm", w, h);
+            tutorial::saveSnapshot("windmill_framebuffers.ppm", w, h);
             break;
         }
         window.swapBuffers();
